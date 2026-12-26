@@ -1,268 +1,178 @@
-// Monde 3D Three.js — Saint-Val (campagne + quartier urbain + zone sûre)
-// Inclut bascule optique temps réel : TV couleur crépuscule, WHOT (blanc chaud), BHOT (noir chaud).
+// Monde 3D haute fidélité — Saint-Val (textures aériennes 2K, ombres douces dynamiques,
+// rivière & ponts en pierre, 135+ bâtiments destructibles, base militaire réaliste).
 
 import * as THREE from '../vendor/three.module.min.js';
 import { SAFE_ZONE, VISUAL_HALF_SIZE } from './config.js';
-import { getTerrainHeight } from './terrain.js';
-
-function createColorEntry(mat, tvColor, whotColor, bhotColor, tvEmissive = 0x000000, whotEmissive = 0x000000, bhotEmissive = 0x000000, tvEmInt = 0, whotEmInt = 0, bhotEmInt = 0) {
-  return {
-    mat,
-    tvColor: new THREE.Color(tvColor),
-    whotColor: new THREE.Color(whotColor),
-    bhotColor: new THREE.Color(bhotColor),
-    tvEmissive: new THREE.Color(tvEmissive),
-    whotEmissive: new THREE.Color(whotEmissive),
-    bhotEmissive: new THREE.Color(bhotEmissive),
-    tvEmInt,
-    whotEmInt,
-    bhotEmInt,
-  };
-}
+import { getTerrainHeight, WATER_LEVEL } from './terrain.js';
+import { buildAerialGroundTexture, buildFacadeTexture, buildRoofTexture } from './textures.js';
+import { applyThermal, setThermalMode } from './thermal.js';
 
 export class WorldScene {
   constructor(layout) {
     this.layout = layout;
     this.scene = new THREE.Scene();
-    this.opticsMode = 'TV';
-    this.materialPalette = [];
-    this.vertexColorMeshes = [];
-    this.beacons = [];
+    this.opticsMode = 'WHOT';
+    this.buildingMeshes = new Map();
     this.time = 0;
 
-    this.scene.fog = new THREE.FogExp2(0x283244, 0.0014);
-    this.scene.background = new THREE.Color(0x1f2839);
+    this.scene.background = new THREE.Color(0x1f2630);
+    this.scene.fog = new THREE.FogExp2(0x3a3e46, 0.00072);
+
+    this.facadeTexWarm = buildFacadeTexture(1, true);
+    this.facadeTexCool = buildFacadeTexture(3, false);
+    this.roofTileTex = buildRoofTexture('tile');
+    this.roofFlatTex = buildRoofTexture('flat');
 
     this._buildSky();
     this._buildLights();
     this._buildTerrain();
-    this._buildFields();
-    this._buildRoads();
+    this._buildRiverAndBridges();
     this._buildSafeZone();
     this._buildBuildings();
     this._buildTrees();
-    this._buildUrbanProps();
+    this._buildParkedCars();
     this._buildImpactRing();
-  }
 
-  _registerMat(mat, whotColor, bhotColor, opts = {}) {
-    this.materialPalette.push(
-      createColorEntry(
-        mat,
-        mat.color ? mat.color.getHex() : 0xffffff,
-        whotColor,
-        bhotColor,
-        mat.emissive ? mat.emissive.getHex() : 0x000000,
-        opts.whotEmissive ?? 0x000000,
-        opts.bhotEmissive ?? 0x000000,
-        mat.emissiveIntensity ?? 0,
-        opts.whotEmInt ?? 0,
-        opts.bhotEmInt ?? 0
-      )
-    );
-    return mat;
+    setThermalMode(this.opticsMode);
   }
 
   _buildSky() {
-    const geo = new THREE.SphereGeometry(1100, 24, 16);
+    const geo = new THREE.SphereGeometry(1600, 24, 16);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const tvTop = new THREE.Color(0x131d32);
-    const tvHorizon = new THREE.Color(0xc8744a);
-    const tvLow = new THREE.Color(0x242c38);
+    const top = new THREE.Color(0x182438);
+    const mid = new THREE.Color(0xb87654);
+    const low = new THREE.Color(0x282d35);
     const c = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
-      const y = pos.getY(i);
-      const t = Math.max(-1, Math.min(1, y / 1100));
-      if (t >= 0) {
-        c.copy(tvHorizon).lerp(tvTop, Math.pow(t, 0.55));
-      } else {
-        c.copy(tvHorizon).lerp(tvLow, Math.min(1, -t * 3));
-      }
+      const t = Math.max(-1, Math.min(1, pos.getY(i) / 1600));
+      if (t >= 0) c.copy(mid).lerp(top, Math.pow(t, 0.5));
+      else c.copy(mid).lerp(low, Math.min(1, -t * 3.5));
       colors[i * 3] = c.r;
       colors[i * 3 + 1] = c.g;
       colors[i * 3 + 2] = c.b;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    this.skyMat = new THREE.MeshBasicMaterial({
-      vertexColors: true,
-      side: THREE.BackSide,
-      fog: false,
-    });
-    this.skyMesh = new THREE.Mesh(geo, this.skyMat);
+    const mat = applyThermal(
+      new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }),
+      { heat: 0.08, detail: 0.0, light: 0.0 }
+    );
+    this.skyMesh = new THREE.Mesh(geo, mat);
     this.scene.add(this.skyMesh);
   }
 
   _buildLights() {
-    this.hemiLight = new THREE.HemisphereLight(0x9fb3d9, 0x3b3328, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0xc8dcf5, 0x625644, 2.25);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffb47a, 1.45);
-    this.sunLight.position.set(-280, 195, -240);
+    // Soleil rasant de crépuscule : ombres longues ultra-lisibles depuis 460 m d'altitude
+    this.sunLight = new THREE.DirectionalLight(0xffd2a4, 4.1);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const d = 240;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.camera.near = 120;
+    this.sunLight.shadow.camera.far = 1150;
+    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.normalBias = 0.08;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
-    // Éclairage de sécurité chaleureux sur la zone sûre
+    this.sunOffset = new THREE.Vector3(-420, 265, -240);
+    this.updateShadowFocus(SAFE_ZONE.x, SAFE_ZONE.z);
+
     const szY = getTerrainHeight(SAFE_ZONE.x, SAFE_ZONE.z);
-    this.safeFlood = new THREE.PointLight(0xffe1a8, 120, 160, 1.4);
+    this.safeFlood = new THREE.PointLight(0xffdca0, 260, 210, 1.3);
     this.safeFlood.position.set(SAFE_ZONE.x, szY + 26, SAFE_ZONE.z);
     this.scene.add(this.safeFlood);
   }
 
+  /**
+   * Aligne la caméra d'ombres sur le point visé (snappée sur texels pour éviter tout scintillement).
+   */
+  updateShadowFocus(tx, tz) {
+    const step = 4.0;
+    const sx = Math.round(tx / step) * step;
+    const sz = Math.round(tz / step) * step;
+    this.sunLight.target.position.set(sx, 0, sz);
+    this.sunLight.position.set(sx + this.sunOffset.x, this.sunOffset.y, sz + this.sunOffset.z);
+  }
+
   _buildTerrain() {
     const size = VISUAL_HALF_SIZE * 2;
-    const segs = 128;
+    const segs = 148;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
     const pos = geo.attributes.position;
-    const tvColors = new Float32Array(pos.count * 3);
-    const whotColors = new Float32Array(pos.count * 3);
-    const bhotColors = new Float32Array(pos.count * 3);
-    const c = new THREE.Color();
-
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      const y = getTerrainHeight(x, z);
-      pos.setY(i, y);
-
-      // Teinte TV par zone (campagne verte/ocre, quartier urbain gris-asphalte, zone sûre béton)
-      const dSafe = Math.hypot(x - SAFE_ZONE.x, z - SAFE_ZONE.z);
-      const inUrban = x > -24 && x < 410 && z < 45 && z > -295;
-      const noise = Math.sin(x * 0.045) * Math.cos(z * 0.04) * 0.06;
-
-      if (dSafe < SAFE_ZONE.radius + 3) {
-        c.setRGB(0.36 + noise * 0.3, 0.38 + noise * 0.3, 0.35 + noise * 0.3);
-        whotColors[i * 3] = 0.24;
-        whotColors[i * 3 + 1] = 0.24;
-        whotColors[i * 3 + 2] = 0.24;
-        bhotColors[i * 3] = 0.72;
-        bhotColors[i * 3 + 1] = 0.72;
-        bhotColors[i * 3 + 2] = 0.72;
-      } else if (inUrban) {
-        c.setRGB(0.28 + noise * 0.4, 0.29 + noise * 0.4, 0.30 + noise * 0.4);
-        whotColors[i * 3] = 0.19 + noise * 0.2;
-        whotColors[i * 3 + 1] = 0.19 + noise * 0.2;
-        whotColors[i * 3 + 2] = 0.19 + noise * 0.2;
-        bhotColors[i * 3] = 0.77 + noise * 0.2;
-        bhotColors[i * 3 + 1] = 0.77 + noise * 0.2;
-        bhotColors[i * 3 + 2] = 0.77 + noise * 0.2;
-      } else {
-        const altTint = Math.min(0.12, Math.max(0, (y - 3) * 0.01));
-        c.setRGB(0.24 + altTint + noise, 0.30 + altTint * 0.5 + noise, 0.18 + noise * 0.5);
-        const w = 0.12 + altTint * 0.35 + noise * 0.2;
-        whotColors[i * 3] = w;
-        whotColors[i * 3 + 1] = w;
-        whotColors[i * 3 + 2] = w;
-        const b = 0.85 - altTint * 0.3 - noise * 0.2;
-        bhotColors[i * 3] = b;
-        bhotColors[i * 3 + 1] = b;
-        bhotColors[i * 3 + 2] = b;
-      }
-
-      tvColors[i * 3] = c.r;
-      tvColors[i * 3 + 1] = c.g;
-      tvColors[i * 3 + 2] = c.b;
+      pos.setY(i, getTerrainHeight(pos.getX(i), pos.getZ(i)));
     }
-
-    geo.setAttribute('color', new THREE.BufferAttribute(tvColors.slice(), 3));
     geo.computeVertexNormals();
 
-    this.terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.terrainMesh = new THREE.Mesh(geo, this.terrainMat);
+    const aerialTex = buildAerialGroundTexture(this.layout);
+    const mat = applyThermal(
+      new THREE.MeshLambertMaterial({ map: aerialTex }),
+      { heat: 0.34, detail: 0.62, light: 0.36 }
+    );
+
+    this.terrainMesh = new THREE.Mesh(geo, mat);
+    this.terrainMesh.receiveShadow = true;
     this.scene.add(this.terrainMesh);
-
-    this.vertexColorMeshes.push({
-      mesh: this.terrainMesh,
-      tv: tvColors,
-      whot: whotColors,
-      bhot: bhotColors,
-    });
   }
 
-  _buildFields() {
-    for (const f of this.layout.fields) {
-      const segX = 8;
-      const segZ = 8;
-      const geo = new THREE.PlaneGeometry(f.w, f.d, segX, segZ);
-      geo.rotateX(-Math.PI / 2);
-      const pos = geo.attributes.position;
-      for (let i = 0; i < pos.count; i++) {
-        const wx = f.x + pos.getX(i);
-        const wz = f.z + pos.getZ(i);
-        pos.setY(i, getTerrainHeight(wx, wz) + 0.12);
-      }
-      geo.computeVertexNormals();
-      const mat = this._registerMat(
-        new THREE.MeshLambertMaterial({ color: f.color }),
-        0x262626,
-        0xc4c4c4
-      );
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(f.x, 0, f.z);
-      this.scene.add(mesh);
-    }
-  }
+  _buildRiverAndBridges() {
+    // Plan d'eau froid en continu (noir profond en WHOT, blanc froid en BHOT)
+    const waterGeo = new THREE.PlaneGeometry(VISUAL_HALF_SIZE * 2, VISUAL_HALF_SIZE * 2, 1, 1);
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x162936 }),
+      { heat: 0.05, detail: 0.05, light: 0.14 }
+    );
+    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    waterMesh.position.y = WATER_LEVEL;
+    waterMesh.receiveShadow = true;
+    this.scene.add(waterMesh);
 
-  _buildRoads() {
-    const pavedMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x3b3e42 }),
-      0x343434,
-      0xa8a8a8
+    // Ponts en pierre franchissant la rivière
+    const stoneMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x8d887c }),
+      { heat: 0.42, detail: 0.28, light: 0.32 }
     );
-    const dirtMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x6b5840 }),
-      0x292929,
-      0xb6b6b6
-    );
-    const stripeMat = this._registerMat(
-      new THREE.MeshBasicMaterial({ color: 0xd0c8a8 }),
-      0x585858,
-      0x909090
+    const asphaltMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x2f3235 }),
+      { heat: 0.38, detail: 0.20, light: 0.24 }
     );
 
-    for (const road of this.layout.roads) {
-      const mat = road.paved ? pavedMat : dirtMat;
-      for (let i = 0; i < road.points.length - 1; i++) {
-        const a = road.points[i];
-        const b = road.points[i + 1];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const totalLen = Math.hypot(dx, dz);
-        const steps = Math.max(2, Math.ceil(totalLen / 18));
-        const ang = Math.atan2(dx, dz);
+    for (const br of this.layout.bridges) {
+      const g = new THREE.Group();
+      const deckY = 1.65;
+      g.position.set(br.x, deckY, br.z);
 
-        for (let s = 0; s < steps; s++) {
-          const t0 = s / steps;
-          const t1 = (s + 1) / steps;
-          const mx = a.x + dx * (t0 + t1) * 0.5;
-          const mz = a.z + dz * (t0 + t1) * 0.5;
-          const segLen = totalLen / steps + 0.6;
-          const y0 = getTerrainHeight(a.x + dx * t0, a.z + dz * t0);
-          const y1 = getTerrainHeight(a.x + dx * t1, a.z + dz * t1);
-          const my = (y0 + y1) * 0.5 + 0.16;
-          const pitch = Math.atan2(y1 - y0, totalLen / steps);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(br.length, 0.9, br.width), asphaltMat);
+      deck.receiveShadow = true;
+      deck.castShadow = true;
+      g.add(deck);
 
-          const g = new THREE.BoxGeometry(road.width, 0.12, segLen);
-          const m = new THREE.Mesh(g, mat);
-          m.position.set(mx, my, mz);
-          m.rotation.order = 'YXZ';
-          m.rotation.y = ang;
-          m.rotation.x = -pitch;
-          this.scene.add(m);
+      const p1 = new THREE.Mesh(new THREE.BoxGeometry(br.length, 1.8, 1.2), stoneMat);
+      p1.position.set(0, 0.9, -br.width * 0.5 + 0.6);
+      p1.castShadow = true;
+      const p2 = p1.clone();
+      p2.position.z = br.width * 0.5 - 0.6;
+      g.add(p1, p2);
 
-          if (road.paved && s % 2 === 0) {
-            const sg = new THREE.BoxGeometry(0.45, 0.14, segLen * 0.45);
-            const sm = new THREE.Mesh(sg, stripeMat);
-            sm.position.set(mx, my + 0.03, mz);
-            sm.rotation.order = 'YXZ';
-            sm.rotation.y = ang;
-            sm.rotation.x = -pitch;
-            this.scene.add(sm);
-          }
-        }
-      }
+      // Piles en pierre
+      const pier1 = new THREE.Mesh(new THREE.BoxGeometry(3.5, 4.5, br.width + 1.5), stoneMat);
+      pier1.position.set(-10, -2.2, 0);
+      const pier2 = pier1.clone();
+      pier2.position.x = 10;
+      g.add(pier1, pier2);
+
+      this.scene.add(g);
     }
   }
 
@@ -271,287 +181,323 @@ export class WorldScene {
     const group = new THREE.Group();
     group.position.set(SAFE_ZONE.x, baseY, SAFE_ZONE.z);
 
-    // Dalle d'évacuation centrale
-    const padMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x454c46 }),
-      0x2c2c2c,
-      0xc2c2c2
+    // Barrières Hesco / sacs de sable (réalistes, zéro néon d'arcade)
+    const wallMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x9b8f74 }),
+      { heat: 0.44, detail: 0.24, light: 0.36 }
     );
-    const pad = new THREE.Mesh(new THREE.CylinderGeometry(SAFE_ZONE.radius - 2, SAFE_ZONE.radius, 0.35, 32), padMat);
-    pad.position.y = 0.12;
-    group.add(pad);
-
-    // Anneau lumineux vert-cyan marquant clairement la Zone Sûre
-    const ringMat = this._registerMat(
-      new THREE.MeshBasicMaterial({ color: 0x4ef0b2, transparent: true, opacity: 0.72 }),
-      0xd8d8d8,
-      0x282828
-    );
-    const ring = new THREE.Mesh(new THREE.RingGeometry(SAFE_ZONE.radius - 1.8, SAFE_ZONE.radius + 0.8, 48), ringMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.38;
-    group.add(ring);
-
-    // Croix héliport / zone de rassemblement civil
-    const crossMat = this._registerMat(
-      new THREE.MeshBasicMaterial({ color: 0x62f2ba }),
-      0xc8c8c8,
-      0x343434
-    );
-    const c1 = new THREE.Mesh(new THREE.PlaneGeometry(18, 3.2), crossMat);
-    c1.rotation.x = -Math.PI / 2;
-    c1.position.y = 0.4;
-    const c2 = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 18), crossMat);
-    c2.rotation.x = -Math.PI / 2;
-    c2.position.y = 0.4;
-    group.add(c1, c2);
-
-    // Tentes médicales et abris
-    const tentMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x6f7d64 }),
-      0x4f4f4f,
-      0x9a9a9a
-    );
-    const tentOffsets = [
-      { x: -15, z: -12, ry: 0.3 },
-      { x: 14, z: -14, ry: -0.4 },
-      { x: -14, z: 16, ry: 0.9 },
-    ];
-    for (const to of tentOffsets) {
-      const tent = new THREE.Mesh(new THREE.BoxGeometry(10, 4.2, 6), tentMat);
-      tent.position.set(to.x, 2.1, to.z);
-      tent.rotation.y = to.ry;
-      group.add(tent);
-      const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 4.4, 10.2, 4), tentMat);
-      roof.rotation.z = Math.PI / 2;
-      roof.rotation.y = to.ry + Math.PI * 0.25;
-      roof.position.set(to.x, 4.8, to.z);
-      roof.scale.set(0.45, 1, 1);
-      group.add(roof);
-    }
-
-    // Murets de sacs de sable + miradors d'angle
-    const wallMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x9b8c6f }),
-      0x444444,
-      0xa6a6a6
-    );
-    const segCount = 16;
+    const segCount = 20;
     for (let i = 0; i < segCount; i++) {
-      // Laisser 4 ouvertures cardinales pour les civils
-      if (i % 4 === 0) continue;
+      if (i % 5 === 0) continue; // 4 entrées pour civils et véhicules
       const a = (i / segCount) * Math.PI * 2;
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(13, 2.6, 2.2), wallMat);
-      seg.position.set(Math.cos(a) * (SAFE_ZONE.radius - 1.5), 1.3, Math.sin(a) * (SAFE_ZONE.radius - 1.5));
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(12.5, 2.8, 2.6), wallMat);
+      seg.position.set(Math.cos(a) * (SAFE_ZONE.radius - 1.5), 1.4, Math.sin(a) * (SAFE_ZONE.radius - 1.5));
       seg.rotation.y = -a + Math.PI * 0.5;
+      seg.castShadow = true;
+      seg.receiveShadow = true;
       group.add(seg);
     }
 
-    // 4 balises clignotantes aux bastions défensifs
-    const towerMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x676b66 }),
-      0x545454,
-      0x8a8a8a
+    // Tentes militaires camouflées
+    const tentMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x5c664e }),
+      { heat: 0.48, detail: 0.22, light: 0.34 }
     );
+    for (const to of [
+      { x: -18, z: -15, ry: 0.28 },
+      { x: 16, z: -16, ry: -0.35 },
+      { x: -16, z: 18, ry: 0.9 },
+    ]) {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(11, 3.8, 6.2), tentMat);
+      base.position.set(to.x, 1.9, to.z);
+      base.rotation.y = to.ry;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      group.add(base);
+
+      const ridge = new THREE.Mesh(new THREE.ConeGeometry(4.6, 2.4, 4), tentMat);
+      ridge.scale.set(1.7, 1, 0.95);
+      ridge.rotation.y = to.ry + Math.PI * 0.25;
+      ridge.position.set(to.x, 4.9, to.z);
+      ridge.castShadow = true;
+      group.add(ridge);
+    }
+
+    // Camions logistiques alliés (moteurs tièdes)
+    const truckMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x4b5542 }),
+      { heat: 0.62, detail: 0.22, light: 0.32 }
+    );
+    for (const tk of [{ x: 18, z: 18, ry: -0.7 }, { x: 24, z: 6, ry: 0.15 }]) {
+      const truck = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.0, 8.2), truckMat);
+      truck.position.set(tk.x, 1.5, tk.z);
+      truck.rotation.y = tk.ry;
+      truck.castShadow = true;
+      group.add(truck);
+    }
+
+    // 4 miradors / mâts projecteurs avec balises IR discrètes
+    const towerMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x676b66 }),
+      { heat: 0.28, detail: 0.2, light: 0.32 }
+    );
+    const beaconMat = applyThermal(
+      new THREE.MeshBasicMaterial({ color: 0xc2ffdf }),
+      { heat: 1.55, detail: 0.0, light: 0.0, pulse: 4.8 }
+    );
+
     for (const post of this.layout.safeZonePosts) {
       const lx = post.x - SAFE_ZONE.x;
       const lz = post.z - SAFE_ZONE.z;
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(5.5, 9, 5.5), towerMat);
-      tower.position.set(lx, 4.5, lz);
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(5.5, 8.5, 5.5), towerMat);
+      tower.position.set(lx, 4.25, lz);
+      tower.castShadow = true;
       group.add(tower);
 
-      const beaconMat = new THREE.MeshBasicMaterial({ color: 0x56ffc4 });
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(1.15, 8, 8), beaconMat);
-      beacon.position.set(lx, 10.2, lz);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.85, 8, 6), beaconMat);
+      beacon.position.set(lx, 9.6, lz);
       group.add(beacon);
-      this.beacons.push({ mesh: beacon, phase: Math.random() * Math.PI * 2 });
     }
 
     this.scene.add(group);
   }
 
   _buildBuildings() {
-    const winMat = this._registerMat(
-      new THREE.MeshBasicMaterial({ color: 0xffd185 }),
-      0xd8d8d8,
-      0x202020
+    const chimneyMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x6b5b52 }),
+      { heat: 0.34, detail: 0.18, light: 0.28 }
     );
 
-    for (const b of this.layout.buildings) {
-      const wallMat = this._registerMat(
-        new THREE.MeshLambertMaterial({ color: b.color }),
-        b.zone === 'urban' ? 0x454545 : 0x3b3b3b,
-        b.zone === 'urban' ? 0x6d6d6d : 0x7b7b7b
+    for (let i = 0; i < this.layout.buildings.length; i++) {
+      const b = this.layout.buildings[i];
+      const group = new THREE.Group();
+      group.position.set(b.x, b.baseY, b.z);
+
+      const isUrban = b.zone === 'urban';
+      const wallMat = applyThermal(
+        new THREE.MeshLambertMaterial({
+          color: b.color,
+          map: b.kind === 'silo' || b.kind === 'barn' ? null : isUrban ? this.facadeTexWarm : this.facadeTexCool,
+        }),
+        { heat: isUrban ? 0.44 : 0.39, detail: 0.34, light: 0.42 }
       );
-      const roofMat = this._registerMat(
-        new THREE.MeshLambertMaterial({ color: b.roofColor }),
-        0x363636,
-        0x868686
+      const roofMat = applyThermal(
+        new THREE.MeshLambertMaterial({
+          color: b.roofColor,
+          map: b.kind === 'apartment' || b.kind === 'warehouse' ? this.roofFlatTex : this.roofTileTex,
+        }),
+        { heat: 0.31, detail: 0.34, light: 0.36 }
       );
 
       if (b.kind === 'silo') {
-        const cyl = new THREE.Mesh(
-          new THREE.CylinderGeometry(b.w * 0.48, b.w * 0.5, b.h, 12),
-          wallMat
-        );
-        cyl.position.set(b.x, b.baseY + b.h * 0.5, b.z);
-        this.scene.add(cyl);
+        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(b.w * 0.48, b.w * 0.5, b.h, 12), wallMat);
+        cyl.position.y = b.h * 0.5;
+        cyl.castShadow = true;
+        cyl.receiveShadow = true;
+        group.add(cyl);
 
         const cap = new THREE.Mesh(
           new THREE.SphereGeometry(b.w * 0.49, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.5),
           roofMat
         );
-        cap.position.set(b.x, b.baseY + b.h, b.z);
-        this.scene.add(cap);
-        continue;
+        cap.position.y = b.h;
+        group.add(cap);
+      } else {
+        const bodyH = b.kind === 'barn' || b.kind === 'farmhouse' || b.kind === 'townhouse' ? b.h * 0.72 : b.h;
+        const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, bodyH, b.d), wallMat);
+        body.position.y = bodyH * 0.5;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        group.add(body);
+
+        if (b.kind === 'church') {
+          const steeple = new THREE.Mesh(new THREE.BoxGeometry(8, b.h * 0.9, 8), wallMat);
+          steeple.position.set(0, b.h + b.h * 0.25, -b.d * 0.28);
+          steeple.castShadow = true;
+          group.add(steeple);
+
+          const spire = new THREE.Mesh(new THREE.ConeGeometry(5.5, 16, 4), roofMat);
+          spire.position.set(0, b.h + b.h * 0.7 + 8, -b.d * 0.28);
+          spire.rotation.y = Math.PI * 0.25;
+          spire.castShadow = true;
+          group.add(spire);
+        } else if (b.kind === 'barn' || b.kind === 'farmhouse' || b.kind === 'townhouse') {
+          // Toit à deux pans
+          const roofH = b.h * 0.36;
+          const rGeo = new THREE.ConeGeometry(Math.max(b.w, b.d) * 0.72, roofH, 4);
+          const roof = new THREE.Mesh(rGeo, roofMat);
+          roof.rotation.y = Math.PI * 0.25;
+          roof.scale.set(b.w / Math.max(b.w, b.d), 1, b.d / Math.max(b.w, b.d));
+          roof.position.y = bodyH + roofH * 0.46;
+          roof.castShadow = true;
+          roof.receiveShadow = true;
+          group.add(roof);
+
+          if (i % 3 === 0) {
+            const ch = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.8, 1.1), chimneyMat);
+            ch.position.set(b.w * 0.22, bodyH + roofH * 0.6, -b.d * 0.15);
+            group.add(ch);
+          }
+        } else {
+          // Immeuble / entrepôt avec acrotère + blocs CVC
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.5, 0.85, b.d + 0.5), roofMat);
+          cap.position.y = bodyH + 0.35;
+          cap.receiveShadow = true;
+          group.add(cap);
+
+          if (b.h > 12) {
+            const hvac = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.0, 2.8), chimneyMat);
+            hvac.position.set(b.w * 0.18, bodyH + 1.4, -b.d * 0.14);
+            hvac.castShadow = true;
+            group.add(hvac);
+          }
+        }
       }
 
-      const bodyH = b.kind === 'barn' || b.kind === 'farmhouse' ? b.h * 0.72 : b.h;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, bodyH, b.d), wallMat);
-      body.position.set(b.x, b.baseY + bodyH * 0.5, b.z);
-      this.scene.add(body);
+      this.scene.add(group);
+      this.buildingMeshes.set(b.id, { group, building: b, rubble: null });
+    }
+  }
 
-      if (b.kind === 'church') {
-        // Nef + clocher distinctif
-        const steeple = new THREE.Mesh(new THREE.BoxGeometry(7, b.h * 0.75, 7), wallMat);
-        steeple.position.set(b.x, b.baseY + b.h + b.h * 0.25, b.z - b.d * 0.28);
-        this.scene.add(steeple);
-        const spire = new THREE.Mesh(new THREE.ConeGeometry(4.8, 12, 4), roofMat);
-        spire.position.set(b.x, b.baseY + b.h + b.h * 0.62 + 6, b.z - b.d * 0.28);
-        spire.rotation.y = Math.PI * 0.25;
-        this.scene.add(spire);
-      } else if (b.kind === 'barn' || b.kind === 'farmhouse') {
-        // Toit à deux pans
-        const roofH = b.h * 0.34;
-        const rGeo = new THREE.ConeGeometry(Math.max(b.w, b.d) * 0.66, roofH, 4);
-        const roof = new THREE.Mesh(rGeo, roofMat);
-        roof.rotation.y = Math.PI * 0.25;
-        roof.scale.set(b.w / Math.max(b.w, b.d), 1, b.d / Math.max(b.w, b.d));
-        roof.position.set(b.x, b.baseY + bodyH + roofH * 0.48, b.z);
-        this.scene.add(roof);
-      } else {
-        // Immeuble urbain avec parapet et blocs techniques
-        const roofCap = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w + 0.5, 0.9, b.d + 0.5),
-          roofMat
-        );
-        roofCap.position.set(b.x, b.baseY + bodyH + 0.35, b.z);
-        this.scene.add(roofCap);
+  /**
+   * Transforme visuellement un bâtiment effondré en tas de gravats calcinés fumants.
+   */
+  collapseBuildingVisual(b) {
+    const entry = this.buildingMeshes.get(b.id);
+    if (!entry || entry.rubble) return;
 
-        if (b.h > 13) {
-          const ac = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2.1, 3.0), roofMat);
-          ac.position.set(b.x + b.w * 0.18, b.baseY + bodyH + 1.4, b.z - b.d * 0.15);
-          this.scene.add(ac);
+    this.scene.remove(entry.group);
+    const rubbleGroup = new THREE.Group();
+    rubbleGroup.position.set(b.x, b.baseY, b.z);
+
+    const charMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x35312e }),
+      { heat: 0.62, detail: 0.3, light: 0.25 } // gravats encore chauds !
+    );
+    const dustMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x5c5750 }),
+      { heat: 0.36, detail: 0.25, light: 0.28 }
+    );
+
+    const mound = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.05, 2.4, b.d * 1.05), dustMat);
+    mound.position.y = 1.1;
+    mound.receiveShadow = true;
+    rubbleGroup.add(mound);
+
+    for (let k = 0; k < 5; k++) {
+      const slab = new THREE.Mesh(
+        new THREE.BoxGeometry(b.w * (0.25 + Math.random() * 0.25), 1.4 + Math.random() * 1.6, b.d * (0.22 + Math.random() * 0.22)),
+        k % 2 === 0 ? charMat : dustMat
+      );
+      slab.position.set((Math.random() - 0.5) * b.w * 0.55, 1.8, (Math.random() - 0.5) * b.d * 0.55);
+      slab.rotation.set((Math.random() - 0.5) * 0.5, Math.random() * 3, (Math.random() - 0.5) * 0.5);
+      rubbleGroup.add(slab);
+    }
+
+    this.scene.add(rubbleGroup);
+    entry.rubble = rubbleGroup;
+  }
+
+  resetDestructibleBuildings() {
+    for (const entry of this.buildingMeshes.values()) {
+      const b = entry.building;
+      if (b.destroyed || entry.rubble) {
+        b.destroyed = false;
+        b.hp = b.maxHp;
+        b.maxY = b.origMaxY;
+        if (entry.rubble) {
+          this.scene.remove(entry.rubble);
+          entry.rubble = null;
         }
-
-        // Bandes de fenêtres allumées au crépuscule
-        const rows = Math.max(1, Math.min(4, Math.floor(b.h / 6)));
-        for (let r = 0; r < rows; r++) {
-          const wy = b.baseY + 3.8 + r * 5.2;
-          if (wy >= b.baseY + bodyH - 1.5) break;
-          const strip = new THREE.Mesh(
-            new THREE.BoxGeometry(b.w + 0.22, 1.1, b.d * 0.68),
-            winMat
-          );
-          strip.position.set(b.x, wy, b.z);
-          this.scene.add(strip);
-        }
+        this.scene.add(entry.group);
       }
     }
   }
 
   _buildTrees() {
-    const trunkMat = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x4f3b28 }),
-      0x222222,
-      0xb2b2b2
+    const trunkMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x4b3826 }),
+      { heat: 0.19, detail: 0.15, light: 0.22 }
     );
-    const foliageMat1 = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x2f4d28 }),
-      0x282828,
-      0xababab
+    const pineMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x264222 }),
+      { heat: 0.22, detail: 0.22, light: 0.30 }
     );
-    const foliageMat2 = this._registerMat(
-      new THREE.MeshLambertMaterial({ color: 0x3a5c2c }),
-      0x2c2c2c,
-      0xa4a4a4
+    const leafMat = applyThermal(
+      new THREE.MeshLambertMaterial({ color: 0x355427 }),
+      { heat: 0.25, detail: 0.22, light: 0.32 }
     );
 
-    const trunkGeo = new THREE.CylinderGeometry(0.45, 0.7, 3.8, 5);
-    const pineGeo = new THREE.ConeGeometry(3.4, 9.5, 6);
-    const leafGeo = new THREE.IcosahedronGeometry(3.6, 0);
+    const trunkGeo = new THREE.CylinderGeometry(0.42, 0.65, 3.8, 5);
+    const pineGeo = new THREE.ConeGeometry(3.6, 10.5, 6);
+    const leafGeo = new THREE.DodecahedronGeometry(3.8, 0);
 
-    for (const t of this.layout.trees) {
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.scale.setScalar(t.scale);
-      trunk.position.set(t.x, t.y + 1.8 * t.scale, t.z);
-      this.scene.add(trunk);
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, this.layout.trees.length);
+    const pines = this.layout.trees.filter((t) => t.pine);
+    const leaves = this.layout.trees.filter((t) => !t.pine);
 
-      const crown = new THREE.Mesh(
-        t.pine ? pineGeo : leafGeo,
-        t.pine ? foliageMat1 : foliageMat2
-      );
-      crown.scale.setScalar(t.scale);
-      crown.position.set(
-        t.x,
-        t.y + (t.pine ? 7.0 : 5.4) * t.scale,
-        t.z
-      );
-      this.scene.add(crown);
+    const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, Math.max(1, pines.length));
+    const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, Math.max(1, leaves.length));
+    pineInst.castShadow = true;
+    leafInst.castShadow = true;
+
+    const dummy = new THREE.Object3D();
+    let pi = 0;
+    let li = 0;
+
+    for (let i = 0; i < this.layout.trees.length; i++) {
+      const t = this.layout.trees[i];
+      dummy.position.set(t.x, t.y + 1.8 * t.scale, t.z);
+      dummy.rotation.set(0, i * 1.1, 0);
+      dummy.scale.setScalar(t.scale);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(t.x, t.y + (t.pine ? 7.2 : 5.5) * t.scale, t.z);
+      dummy.updateMatrix();
+      if (t.pine) pineInst.setMatrixAt(pi++, dummy.matrix);
+      else leafInst.setMatrixAt(li++, dummy.matrix);
     }
+
+    this.scene.add(trunkInst);
+    if (pines.length > 0) this.scene.add(pineInst);
+    if (leaves.length > 0) this.scene.add(leafInst);
   }
 
-  _buildUrbanProps() {
-    // Lampadaires discrets sur les deux axes principaux
-    const poleMat = this._registerMat(
-      new THREE.MeshBasicMaterial({ color: 0x4d5157 }),
-      0x3a3a3a,
-      0x999999
-    );
-    const lampMat = this._registerMat(
-      new THREE.MeshBasicMaterial({ color: 0xffd592 }),
-      0xededed,
-      0x141414
-    );
+  _buildParkedCars() {
+    const bodyGeo = new THREE.BoxGeometry(2.1, 1.4, 4.4);
+    const cabGeo = new THREE.BoxGeometry(1.85, 0.85, 2.2);
+    for (const car of this.layout.parkedCars) {
+      const mat = applyThermal(
+        new THREE.MeshLambertMaterial({ color: car.color }),
+        { heat: 0.36, detail: 0.22, light: 0.32 } // voitures éteintes = tièdes/froides
+      );
+      const body = new THREE.Mesh(bodyGeo, mat);
+      body.position.set(car.x, car.y + 0.72, car.z);
+      body.rotation.y = car.rotY;
+      body.castShadow = true;
+      this.scene.add(body);
 
-    for (let x = 20; x <= 320; x += 60) {
-      const z = 25;
-      const y = getTerrainHeight(x, z);
-      const pole = new THREE.Mesh(new THREE.BoxGeometry(0.35, 8.5, 0.35), poleMat);
-      pole.position.set(x, y + 4.25, z - 8.5);
-      this.scene.add(pole);
-
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.75, 6, 6), lampMat);
-      bulb.position.set(x, y + 8.6, z - 8.5);
-      this.scene.add(bulb);
+      const cab = new THREE.Mesh(cabGeo, mat);
+      cab.position.set(car.x, car.y + 1.65, car.z);
+      cab.rotation.y = car.rotY;
+      this.scene.add(cab);
     }
   }
 
   _buildImpactRing() {
     this.impactRingGroup = new THREE.Group();
-    const ringGeo = new THREE.RingGeometry(0.86, 1.0, 32);
+    const ringGeo = new THREE.RingGeometry(0.90, 1.0, 36);
     ringGeo.rotateX(-Math.PI / 2);
     this.impactRingMat = new THREE.MeshBasicMaterial({
-      color: 0xffd27a,
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.42,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.impactRing = new THREE.Mesh(ringGeo, this.impactRingMat);
     this.impactRingGroup.add(this.impactRing);
-
-    const centerGeo = new THREE.CircleGeometry(0.18, 12);
-    centerGeo.rotateX(-Math.PI / 2);
-    this.impactCenterMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-    });
-    this.impactCenter = new THREE.Mesh(centerGeo, this.impactCenterMat);
-    this.impactRingGroup.add(this.impactCenter);
-
     this.scene.add(this.impactRingGroup);
   }
 
@@ -562,100 +508,42 @@ export class WorldScene {
     }
     this.impactRingGroup.visible = true;
     this.impactRingGroup.position.set(point.x, point.y + 0.45, point.z);
-    const r = Math.max(2.2, radius);
+    const r = Math.max(2.5, radius);
     this.impactRing.scale.set(r, 1, r);
-    this.impactCenter.scale.set(Math.max(1.2, r * 0.25), 1, Math.max(1.2, r * 0.25));
-
     if (mode === 'drop') {
-      this.impactRingMat.color.setHex(0x4ef09c);
-      this.impactCenterMat.color.setHex(0x4ef09c);
+      this.impactRingMat.color.setHex(0x62ffb8);
+      this.impactRingMat.opacity = 0.75;
     } else if (obstructed) {
-      this.impactRingMat.color.setHex(0xff5555);
-      this.impactCenterMat.color.setHex(0xff8888);
-    } else if (this.opticsMode === 'WHOT') {
-      this.impactRingMat.color.setHex(0xffffff);
-      this.impactCenterMat.color.setHex(0xffffff);
+      this.impactRingMat.color.setHex(0xff3b2f);
+      this.impactRingMat.opacity = 0.75;
     } else if (this.opticsMode === 'BHOT') {
       this.impactRingMat.color.setHex(0x111111);
-      this.impactCenterMat.color.setHex(0x111111);
+      this.impactRingMat.opacity = 0.45;
     } else {
-      this.impactRingMat.color.setHex(0xffd27a);
-      this.impactCenterMat.color.setHex(0xfff5d8);
+      this.impactRingMat.color.setHex(0xffffff);
+      this.impactRingMat.opacity = 0.36;
     }
   }
 
   setOpticsMode(mode) {
-    if (this.opticsMode === mode) return;
     this.opticsMode = mode;
-
-    // 1. Ciel, brouillard, lumières
+    setThermalMode(mode);
     if (mode === 'TV') {
-      this.scene.background.setHex(0x1f2839);
-      this.scene.fog.color.setHex(0x283244);
-      this.scene.fog.density = 0.0014;
+      this.scene.background.setHex(0x6e7b8a);
+      this.scene.fog.color.setHex(0x9aa3ab);
+      this.scene.fog.density = 0.00052;
       this.skyMesh.visible = true;
-      this.hemiLight.color.setHex(0x9fb3d9);
-      this.hemiLight.groundColor.setHex(0x3b3328);
-      this.hemiLight.intensity = 0.85;
-      this.sunLight.color.setHex(0xffb47a);
-      this.sunLight.intensity = 1.45;
-      this.safeFlood.intensity = 120;
-    } else if (mode === 'WHOT') {
-      this.scene.background.setHex(0x121417);
-      this.scene.fog.color.setHex(0x16191d);
-      this.scene.fog.density = 0.0011;
-      this.skyMesh.visible = false;
-      this.hemiLight.color.setHex(0x9a9a9a);
-      this.hemiLight.groundColor.setHex(0x222222);
-      this.hemiLight.intensity = 1.1;
-      this.sunLight.color.setHex(0xcccccc);
-      this.sunLight.intensity = 0.9;
-      this.safeFlood.intensity = 35;
+      this.safeFlood.intensity = 260;
     } else {
-      // BHOT
-      this.scene.background.setHex(0xd2d5d8);
-      this.scene.fog.color.setHex(0xc8ccd0);
-      this.scene.fog.density = 0.0011;
+      this.scene.background.setHex(0x181a1c);
+      this.scene.fog.color.setHex(0x1d2023);
+      this.scene.fog.density = 0.00038;
       this.skyMesh.visible = false;
-      this.hemiLight.color.setHex(0xffffff);
-      this.hemiLight.groundColor.setHex(0x999999);
-      this.hemiLight.intensity = 1.15;
-      this.sunLight.color.setHex(0xffffff);
-      this.sunLight.intensity = 0.7;
       this.safeFlood.intensity = 0;
-    }
-
-    // 2. Matériaux enregistrés
-    for (const entry of this.materialPalette) {
-      if (mode === 'TV') {
-        entry.mat.color?.copy(entry.tvColor);
-        entry.mat.emissive?.copy(entry.tvEmissive);
-        if ('emissiveIntensity' in entry.mat) entry.mat.emissiveIntensity = entry.tvEmInt;
-      } else if (mode === 'WHOT') {
-        entry.mat.color?.copy(entry.whotColor);
-        entry.mat.emissive?.copy(entry.whotEmissive);
-        if ('emissiveIntensity' in entry.mat) entry.mat.emissiveIntensity = entry.whotEmInt;
-      } else {
-        entry.mat.color?.copy(entry.bhotColor);
-        entry.mat.emissive?.copy(entry.bhotEmissive);
-        if ('emissiveIntensity' in entry.mat) entry.mat.emissiveIntensity = entry.bhotEmInt;
-      }
-    }
-
-    // 3. Couleurs par sommet du terrain
-    for (const vc of this.vertexColorMeshes) {
-      const src = mode === 'TV' ? vc.tv : mode === 'WHOT' ? vc.whot : vc.bhot;
-      const attr = vc.mesh.geometry.attributes.color;
-      attr.array.set(src);
-      attr.needsUpdate = true;
     }
   }
 
   update(dt) {
     this.time += dt;
-    for (const b of this.beacons) {
-      const pulse = 0.7 + 0.5 * Math.sin(this.time * 4.5 + b.phase);
-      b.mesh.scale.setScalar(pulse);
-    }
   }
 }

@@ -1,4 +1,4 @@
-// Directeur des 5 vagues de Saint-Val (JS pur, sans Three.js)
+// Directeur des 5 vagues (JS pur, sans Three.js)
 
 import { RULES, WAVES } from './config.js';
 
@@ -8,7 +8,7 @@ export class WaveDirector {
   }
 
   reset() {
-    this.currentWaveIndex = 0; // 0..4 (vague 1..5)
+    this.currentWaveIndex = 0;
     this.waveTime = 0;
     this.inLull = false;
     this.lullTimer = 0;
@@ -28,21 +28,11 @@ export class WaveDirector {
     return WAVES.length;
   }
 
-  getPendingEventCount() {
-    if (this.inLull || this.allWavesCleared) return 0;
-    const wave = this.currentWave;
-    return wave.events.length - this.firedEventIndices.size;
-  }
-
   getNextWaveIntel() {
     const idx = this.inLull ? Math.min(this.currentWaveIndex + 1, WAVES.length - 1) : this.currentWaveIndex;
     return WAVES[idx];
   }
 
-  /**
-   * Avance le chronomètre de vague et déclenche les spawns dus.
-   * Retourne { spawns, radioMessages, waveCleared, waveStarted, victory }.
-   */
   update(dt, activeHostilesCount) {
     const spawns = [];
     const radioMessages = [];
@@ -50,11 +40,8 @@ export class WaveDirector {
     let waveStarted = null;
     let victory = false;
 
-    if (this.allWavesCleared) {
-      return { spawns, radioMessages, waveCleared, waveStarted, victory };
-    }
+    if (this.allWavesCleared) return { spawns, radioMessages, waveCleared, waveStarted, victory };
 
-    // Accalmie inter-vague
     if (this.inLull) {
       this.lullTimer -= dt;
       if (this.lullTimer <= 0) {
@@ -68,7 +55,6 @@ export class WaveDirector {
       return { spawns, radioMessages, waveCleared, waveStarted, victory };
     }
 
-    // Vague active
     const wave = this.currentWave;
     if (this.waveTime === 0 && this.firedEventIndices.size === 0) {
       waveStarted = wave;
@@ -86,19 +72,18 @@ export class WaveDirector {
       }
     }
 
-    // Vérification de fin de vague
     const pending = wave.events.length - this.firedEventIndices.size;
     if (pending === 0 && activeHostilesCount === 0 && this.waveTime > 2.5) {
       waveCleared = true;
       if (this.currentWaveIndex >= WAVES.length - 1) {
         this.allWavesCleared = true;
         victory = true;
-        radioMessages.push('Toutes les vagues sont repoussées ! Saint-Val tient bon.');
+        radioMessages.push('Toutes les vagues sont brisées ! Saint-Val tient bon.');
       } else {
         this.inLull = true;
         this.lullTimer = RULES.betweenWaveLullSeconds;
         radioMessages.push(
-          `Vague ${this.waveNumber} contenue (+${wave.bonusCredits} CR). Courte accalmie avant la vague ${this.waveNumber + 1}.`
+          `Vague ${this.waveNumber} contenue (+${wave.bonusCash} €). Accalmie avant la vague ${this.waveNumber + 1}.`
         );
       }
     }

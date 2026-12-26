@@ -1,7 +1,8 @@
-// Cinématique AC-130 (virage à gauche en orbite), caméra stabilisée, zoom et recul visuel
+// Cinématique AC-130 réaliste : orbite lente (~100s), altitude élevée (460m),
+// nacelle optique EO/IR stabilisée au sol (mode Pointer Lock centré + fallback curseur fluide).
 
 import * as THREE from '../vendor/three.module.min.js';
-import { ORBIT_LIMITS, SAFE_ZONE, ZOOM_LEVELS } from './config.js';
+import { MAP_HALF_SIZE, ORBIT_LIMITS, SAFE_ZONE, SIGHT_CFG } from './config.js';
 import { getTerrainHeight } from './terrain.js';
 
 function clamp(v, min, max) {
@@ -15,28 +16,30 @@ export class AircraftController {
   }
 
   reset() {
-    this.orbitCenter = new THREE.Vector3(SAFE_ZONE.x + 15, getTerrainHeight(SAFE_ZONE.x, SAFE_ZONE.z), SAFE_ZONE.z);
+    this.orbitCenter = new THREE.Vector3(SAFE_ZONE.x + 25, getTerrainHeight(SAFE_ZONE.x, SAFE_ZONE.z), SAFE_ZONE.z - 20);
     this.targetOrbitCenter = this.orbitCenter.clone();
-    this.lookTarget = this.orbitCenter.clone();
+
+    // Point visé stabilisé au sol par la caméra EO/IR
+    this.lookPoint = new THREE.Vector3(SAFE_ZONE.x + 20, getTerrainHeight(SAFE_ZONE.x, SAFE_ZONE.z), SAFE_ZONE.z - 15);
+    this.targetLookPoint = this.lookPoint.clone();
 
     this.radius = ORBIT_LIMITS.defaultRadius;
     this.targetRadius = ORBIT_LIMITS.defaultRadius;
     this.altitude = ORBIT_LIMITS.defaultAltitude;
     this.targetAltitude = ORBIT_LIMITS.defaultAltitude;
-    this.angle = 0.9; // rad — croît pour un virage à gauche (aile gauche vers le centre)
+    this.angle = 0.85; // décroît = virage à gauche authentique (bâbord vers l'intérieur)
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
     this.muzzlePos = new THREE.Vector3();
 
-    this.zoomIndex = 0;
-    this.currentFov = ZOOM_LEVELS[0].fov;
+    this.currentFov = SIGHT_CFG.fovStart;
+    this.targetFov = SIGHT_CFG.fovStart;
 
     this.recoilAmount = 0;
     this.recoilPitch = 0;
     this.recoilRoll = 0;
 
-    // Direction caméra pure (sans recul) pour le raycast de visée
     this.aimCamera = this.camera.clone();
     this._syncPositions();
     this._syncCameras();
@@ -46,11 +49,42 @@ export class AircraftController {
     const cx = clamp(x, -ORBIT_LIMITS.centerMaxCoord, ORBIT_LIMITS.centerMaxCoord);
     const cz = clamp(z, -ORBIT_LIMITS.centerMaxCoord, ORBIT_LIMITS.centerMaxCoord);
     this.targetOrbitCenter.set(cx, getTerrainHeight(cx, cz), cz);
+    // Déplacer doucement le regard avec la nouvelle orbite si loin
+    const dLook = Math.hypot(this.targetLookPoint.x - cx, this.targetLookPoint.z - cz);
+    if (dLook > 280) {
+      this.targetLookPoint.set(cx, getTerrainHeight(cx, cz), cz);
+    }
+  }
+
+  setLookPoint(x, z) {
+    const lx = clamp(x, -MAP_HALF_SIZE + 25, MAP_HALF_SIZE - 25);
+    const lz = clamp(z, -MAP_HALF_SIZE + 25, MAP_HALF_SIZE - 25);
+    this.targetLookPoint.set(lx, getTerrainHeight(lx, lz), lz);
+  }
+
+  /**
+   * Oriente la nacelle stabilisée par delta souris (mode Pointer Lock).
+   * La sensibilité s'adapte automatiquement au zoom (précision chirurgicale à 8x–12x).
+   */
+  slewLookByPixels(dx, dy) {
+    const fwd = new THREE.Vector3();
+    this.aimCamera.getWorldDirection(fwd);
+    fwd.y = 0;
+    if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1);
+    fwd.normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+
+    const dist = this.position.distanceTo(this.lookPoint);
+    const metersPerPx = (2 * dist * Math.tan((this.currentFov * Math.PI) / 360)) / Math.max(400, window.innerHeight);
+    const sens = 1.15;
+
+    const nx = this.targetLookPoint.x + (right.x * dx - fwd.x * dy) * metersPerPx * sens;
+    const nz = this.targetLookPoint.z + (right.z * dx - fwd.z * dy) * metersPerPx * sens;
+    this.setLookPoint(nx, nz);
   }
 
   panOrbitCameraRelative(rightInput, forwardInput, dt) {
     if (rightInput === 0 && forwardInput === 0) return;
-    // Projection XZ de l'orientation caméra
     const fwd = new THREE.Vector3();
     this.aimCamera.getWorldDirection(fwd);
     fwd.y = 0;
@@ -68,48 +102,49 @@ export class AircraftController {
       this.targetOrbitCenter.x + move.x * speed,
       this.targetOrbitCenter.z + move.z * speed
     );
+    this.setLookPoint(
+      this.targetLookPoint.x + move.x * speed,
+      this.targetLookPoint.z + move.z * speed
+    );
+  }
+
+  centerOrbitOnLook() {
+    this.setOrbitTarget(this.lookPoint.x, this.lookPoint.z);
   }
 
   adjustRadius(delta) {
-    this.targetRadius = clamp(
-      this.targetRadius + delta,
-      ORBIT_LIMITS.minRadius,
-      ORBIT_LIMITS.maxRadius
-    );
+    this.targetRadius = clamp(this.targetRadius + delta, ORBIT_LIMITS.minRadius, ORBIT_LIMITS.maxRadius);
   }
 
   adjustAltitude(delta) {
-    this.targetAltitude = clamp(
-      this.targetAltitude + delta,
-      ORBIT_LIMITS.minAltitude,
-      ORBIT_LIMITS.maxAltitude
-    );
+    this.targetAltitude = clamp(this.targetAltitude + delta, ORBIT_LIMITS.minAltitude, ORBIT_LIMITS.maxAltitude);
   }
 
-  stepZoom(deltaDir, opticsLevel = 0) {
-    const maxIdx = this.getMaxZoomIndex(opticsLevel);
-    this.zoomIndex = clamp(this.zoomIndex + deltaDir, 0, maxIdx);
+  getMinFov(opticsLevel = 0) {
+    return opticsLevel >= 1 ? SIGHT_CFG.fovMinUpgraded : SIGHT_CFG.fovMin;
   }
 
-  getMaxZoomIndex(opticsLevel = 0) {
-    let maxIdx = 0;
-    for (let i = 0; i < ZOOM_LEVELS.length; i++) {
-      if (opticsLevel >= ZOOM_LEVELS[i].maxLevel) maxIdx = i;
-    }
-    return maxIdx;
+  zoomSmooth(deltaDir, opticsLevel = 0) {
+    const minFov = this.getMinFov(opticsLevel);
+    this.targetFov = clamp(this.targetFov * Math.exp(deltaDir * 0.18), minFov, SIGHT_CFG.fovMax);
+  }
+
+  cycleZoom(opticsLevel = 0) {
+    const minFov = this.getMinFov(opticsLevel);
+    const steps = [SIGHT_CFG.fovStart, 12.5, Math.max(minFov, 4.8)];
+    const nextIdx = (steps.findIndex((f) => this.targetFov > f - 1.2) + 1) % steps.length;
+    this.targetFov = steps[nextIdx] ?? steps[0];
   }
 
   getZoomLabel() {
-    return ZOOM_LEVELS[this.zoomIndex]?.label || '1.0×';
+    const z = SIGHT_CFG.fovStart / Math.max(2, this.currentFov);
+    return `${z.toFixed(1).replace('.', ',')}×`;
   }
 
   addRecoil(amount) {
-    this.recoilAmount = Math.min(2.2, this.recoilAmount + amount);
+    this.recoilAmount = Math.min(2.4, this.recoilAmount + amount);
   }
 
-  /**
-   * Calcule la position de l'avion, sa vitesse tangentielle et la bouche du canon bâbord.
-   */
   _syncPositions() {
     const px = this.orbitCenter.x + Math.cos(this.angle) * this.radius;
     const pz = this.orbitCenter.z + Math.sin(this.angle) * this.radius;
@@ -118,38 +153,33 @@ export class AircraftController {
 
     this.position.set(px, py, pz);
 
-    // Vitesse tangentielle : d/dt (R cos(a), R sin(a)) = (-R w sin(a), R w cos(a))
-    // En repère main droite XZ : Y en haut, donc angle décroissant = virage à gauche !
-    const w = ORBIT_LIMITS.angularSpeed * (ORBIT_LIMITS.defaultRadius / Math.max(120, this.radius));
+    const omega = ORBIT_LIMITS.angularSpeed * (ORBIT_LIMITS.defaultRadius / Math.max(220, this.radius));
     this.velocity.set(
-      Math.sin(this.angle) * this.radius * w,
+      Math.sin(this.angle) * this.radius * omega,
       0,
-      -Math.cos(this.angle) * this.radius * w
+      -Math.cos(this.angle) * this.radius * omega
     );
 
-    // Bouche des canons légèrement sous le fuselage, vers le centre d'orbite (flanc gauche)
     const toCenter = new THREE.Vector3(
       this.orbitCenter.x - this.position.x,
       0,
       this.orbitCenter.z - this.position.z
     ).normalize();
-    this.muzzlePos.copy(this.position).addScaledVector(toCenter, 3.2);
-    this.muzzlePos.y -= 2.0;
+    this.muzzlePos.copy(this.position).addScaledVector(toCenter, 4.5);
+    this.muzzlePos.y -= 2.5;
   }
 
   _syncCameras() {
-    // Caméra de visée pure (stabilisée au sol, aucun tremblement de recul)
     this.aimCamera.position.copy(this.position);
     this.aimCamera.fov = this.currentFov;
     this.aimCamera.aspect = this.camera.aspect;
-    this.aimCamera.lookAt(this.lookTarget);
+    this.aimCamera.lookAt(this.lookPoint);
     this.aimCamera.updateMatrixWorld(true);
     this.aimCamera.updateProjectionMatrix();
 
-    // Caméra de rendu (copie + shake de recul purement visuel)
     this.camera.position.copy(this.position);
     this.camera.fov = this.currentFov;
-    this.camera.lookAt(this.lookTarget);
+    this.camera.lookAt(this.lookPoint);
     if (this.recoilAmount > 0.001) {
       this.camera.rotateX(this.recoilPitch);
       this.camera.rotateZ(this.recoilRoll);
@@ -162,56 +192,38 @@ export class AircraftController {
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.aimCamera);
     return {
-      origin: {
-        x: raycaster.ray.origin.x,
-        y: raycaster.ray.origin.y,
-        z: raycaster.ray.origin.z,
-      },
-      dir: {
-        x: raycaster.ray.direction.x,
-        y: raycaster.ray.direction.y,
-        z: raycaster.ray.direction.z,
-      },
+      origin: { x: raycaster.ray.origin.x, y: raycaster.ray.origin.y, z: raycaster.ray.origin.z },
+      dir: { x: raycaster.ray.direction.x, y: raycaster.ray.direction.y, z: raycaster.ray.direction.z },
     };
   }
 
-  update(dt, ndcX = 0, ndcY = 0) {
-    // Interpolation douce vers les consignes
-    const lerpOrbit = 1 - Math.exp(-3.4 * dt);
-    this.orbitCenter.lerp(this.targetOrbitCenter, lerpOrbit);
-    this.radius += (this.targetRadius - this.radius) * (1 - Math.exp(-4.0 * dt));
-    this.altitude += (this.targetAltitude - this.altitude) * (1 - Math.exp(-3.2 * dt));
+  update(dt, ndcX = 0, ndcY = 0, pointerLocked = false) {
+    const lerpSlow = 1 - Math.exp(-2.6 * dt);
+    this.orbitCenter.lerp(this.targetOrbitCenter, lerpSlow);
+    this.lookPoint.lerp(this.targetLookPoint, 1 - Math.exp(-10.5 * dt));
 
-    // Virage à gauche continu : angle décroît (flanc gauche / bâbord orienté vers l'intérieur)
-    const omega = ORBIT_LIMITS.angularSpeed * (ORBIT_LIMITS.defaultRadius / Math.max(120, this.radius));
+    this.radius += (this.targetRadius - this.radius) * (1 - Math.exp(-3.2 * dt));
+    this.altitude += (this.targetAltitude - this.altitude) * (1 - Math.exp(-2.8 * dt));
+
+    const omega = ORBIT_LIMITS.angularSpeed * (ORBIT_LIMITS.defaultRadius / Math.max(220, this.radius));
     this.angle -= omega * dt;
 
     this._syncPositions();
 
-    // Stabilisation optique avec léger glissement vers le réticule quand le zoom est serré
-    const targetFov = ZOOM_LEVELS[this.zoomIndex].fov;
-    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-9.0 * dt));
+    this.currentFov += (this.targetFov - this.currentFov) * (1 - Math.exp(-10.5 * dt));
 
-    const zoomNudge = Math.max(0, (46 - this.currentFov) / 40);
-    const toCenter = new THREE.Vector3(
-      this.orbitCenter.x - this.position.x,
-      0,
-      this.orbitCenter.z - this.position.z
-    ).normalize();
-    const rightVec = new THREE.Vector3(-toCenter.z, 0, toCenter.x);
-    const desiredLook = this.orbitCenter.clone();
-    if (zoomNudge > 0.05) {
-      desiredLook.addScaledVector(rightVec, ndcX * 42 * zoomNudge);
-      desiredLook.addScaledVector(toCenter, ndcY * 32 * zoomNudge);
-      desiredLook.y = getTerrainHeight(desiredLook.x, desiredLook.z);
+    // Hors Pointer Lock, la caméra accompagne doucement le bord quand on zoome
+    if (!pointerLocked) {
+      const edge = Math.max(Math.abs(ndcX), Math.abs(ndcY));
+      if (edge > 0.72) {
+        this.slewLookByPixels(ndcX * 4.5, -ndcY * 4.5);
+      }
     }
-    this.lookTarget.lerp(desiredLook, 1 - Math.exp(-5.0 * dt));
 
-    // Décroissance du shake purement visuel
     if (this.recoilAmount > 0.001) {
-      this.recoilAmount *= Math.exp(-11.5 * dt);
-      this.recoilPitch = (Math.random() - 0.5) * 0.0065 * this.recoilAmount;
-      this.recoilRoll = (Math.random() - 0.5) * 0.005 * this.recoilAmount;
+      this.recoilAmount *= Math.exp(-11.0 * dt);
+      this.recoilPitch = (Math.random() - 0.5) * 0.0045 * this.recoilAmount;
+      this.recoilRoll = (Math.random() - 0.5) * 0.0038 * this.recoilAmount;
     } else {
       this.recoilAmount = 0;
       this.recoilPitch = 0;
@@ -222,8 +234,14 @@ export class AircraftController {
   }
 
   getHeadingDeg() {
-    // Direction de vol (vitesse XZ)
     const h = (Math.atan2(this.velocity.x, -this.velocity.z) * 180) / Math.PI;
+    return (h + 360) % 360;
+  }
+
+  getSensorHeadingDeg() {
+    const dx = this.lookPoint.x - this.position.x;
+    const dz = this.lookPoint.z - this.position.z;
+    const h = (Math.atan2(dx, -dz) * 180) / Math.PI;
     return (h + 360) % 360;
   }
 }

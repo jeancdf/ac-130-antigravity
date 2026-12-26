@@ -1,9 +1,34 @@
-// Overlay HUD tactique HiDPI (réticule spécifique par canon, IFF alliés,
-// indicateur de temps de vol, avertissement OBSTACLE, alerte tir ami et marqueurs hors écran).
+// Symbologie capteur EO/IR militaire (style AC-130 réel)
+// Traits blancs cernés de noir (inversés automatiquement en BHOT), ruban de cap,
+// coordonnées GPS Saint-Val, horloge REC, obus en vol avec ETA, hitmarker, alertes SAM rouges.
 
 import * as THREE from '../vendor/three.module.min.js';
 import { RULES, SAFE_ZONE, WEAPON_ORDER, WEAPONS } from './config.js';
 import { getTerrainHeight } from './terrain.js';
+
+const NIGHT = { ink: '#ffffff', dim: 'rgba(255,255,255,0.46)', edge: 'rgba(0,0,0,0.78)' };
+const DAY = { ink: '#0f1214', dim: 'rgba(15,18,20,0.48)', edge: 'rgba(255,255,255,0.78)' };
+const RED = '#ff3b2f';
+
+export const euros = (n) => `${Math.round(n).toLocaleString('fr-FR')} €`;
+
+function fmtClock(elapsed) {
+  const s = 2 * 3600 + 14 * 60 + 36 + Math.floor(elapsed);
+  return [s / 3600, (s / 60) % 60, s % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':');
+}
+
+function fmtGeo(x, z) {
+  const lat = 48.1815 - z / 111320;
+  const lon = 1.3865 + x / (111320 * Math.cos((48.1815 * Math.PI) / 180));
+  const f = (v, pos, neg) => {
+    const a = Math.abs(v);
+    const deg = Math.floor(a);
+    const m = Math.floor((a - deg) * 60);
+    const sec = Math.floor(((a - deg) * 60 - m) * 60);
+    return `${String(deg).padStart(2, '0')}°${String(m).padStart(2, '0')}′${String(sec).padStart(2, '0')}″${v >= 0 ? pos : neg}`;
+  };
+  return `${f(lat, 'N', 'S')}  ${f(lon, 'E', 'O')}`;
+}
 
 export class HudRenderer {
   constructor(canvas) {
@@ -12,7 +37,12 @@ export class HudRenderer {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.friendlyFlashTimer = 0;
+
+    this.friendlyFlash = 0;
+    this.hitAlpha = 0;
+    this.killAlpha = 0;
+    this.cashPop = 0;
+    this.cashPopAge = 9;
     this.resize();
   }
 
@@ -27,293 +57,321 @@ export class HudRenderer {
   }
 
   triggerFriendlyFireFlash() {
-    this.friendlyFlashTimer = 0.85;
+    this.friendlyFlash = 0.9;
+  }
+
+  triggerHitmarker(killed = false) {
+    this.hitAlpha = 1.0;
+    if (killed) this.killAlpha = 1.0;
+  }
+
+  triggerCash(amount) {
+    this.cashPop = this.cashPopAge < 1.5 ? this.cashPop + amount : amount;
+    this.cashPopAge = 0;
   }
 
   _project(x, y, z, camera) {
     const v = new THREE.Vector3(x, y, z);
     v.project(camera);
-    const inFront = v.z >= -1 && v.z <= 1;
     return {
       sx: (v.x * 0.5 + 0.5) * this.width,
       sy: (-v.y * 0.5 + 0.5) * this.height,
-      nx: v.x,
-      ny: v.y,
-      inFront,
+      inFront: v.z >= -1 && v.z <= 1,
     };
   }
 
+  _strokePath(color, width) {
+    const c = this.ctx;
+    c.strokeStyle = color === RED ? NIGHT.edge : this.skin.edge;
+    c.lineWidth = width + 2;
+    c.stroke();
+    c.strokeStyle = color;
+    c.lineWidth = width;
+    c.stroke();
+  }
+
+  _drawText(text, x, y, color, align = 'left', size = 11) {
+    const c = this.ctx;
+    c.font = `600 ${size}px ui-monospace, "Cascadia Code", Consolas, monospace`;
+    c.textAlign = align;
+    c.strokeStyle = color === RED ? NIGHT.edge : this.skin.edge;
+    c.lineWidth = 3;
+    c.lineJoin = 'round';
+    c.strokeText(text, x, y);
+    c.fillStyle = color;
+    c.fillText(text, x, y);
+  }
+
   drawCanvasOverlay(dt, state) {
-    const ctx = this.ctx;
+    const c = this.ctx;
     const w = this.width;
     const h = this.height;
-    ctx.save();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    this.skin = state.opticsMode === 'BHOT' ? DAY : NIGHT;
 
-    if (state.phase !== 'playing') {
-      ctx.restore();
-      return;
+    c.save();
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+
+    if (state.phase !== 'playing') { c.restore(); return; }
+
+    this.hitAlpha = Math.max(0, this.hitAlpha - dt * 5.2);
+    this.killAlpha = Math.max(0, this.killAlpha - dt * 3.0);
+    this.cashPopAge += dt;
+
+    const ink = this.skin.ink;
+    const dim = this.skin.dim;
+
+    // 1. Coins d'optique fins
+    const pad = 26;
+    const arm = 22;
+    c.beginPath();
+    c.moveTo(pad, pad + arm); c.lineTo(pad, pad); c.lineTo(pad + arm, pad);
+    c.moveTo(w - pad - arm, pad); c.lineTo(w - pad, pad); c.lineTo(w - pad, pad + arm);
+    c.moveTo(pad, h - pad - arm); c.lineTo(pad, h - pad); c.lineTo(pad + arm, h - pad);
+    c.moveTo(w - pad - arm, h - pad); c.lineTo(w - pad, h - pad); c.lineTo(w - pad, h - pad - arm);
+    this._strokePath(dim, 1.2);
+
+    // 2. Ruban de cap (boussole capteur en haut centre, abaissé sur écran étroit)
+    const cx = w * 0.5;
+    const isNarrow = w < 1040;
+    const tapeY = isNarrow ? 82 : 34;
+    const recY = isNarrow ? 104 : 58;
+    const tapeW = Math.min(280, w - 80);
+    const hdg = state.sensorHeadingDeg || 0;
+    c.beginPath();
+    c.moveTo(cx - tapeW * 0.5, tapeY);
+    c.lineTo(cx + tapeW * 0.5, tapeY);
+    this._strokePath(dim, 1.0);
+
+    for (let degOff = -45; degOff <= 45; degOff += 15) {
+      const deg = (Math.round((hdg + degOff) / 15) * 15 + 360) % 360;
+      const diff = ((deg - hdg + 540) % 360) - 180;
+      const tx = cx + (diff / 45) * (tapeW * 0.5);
+      if (tx < cx - tapeW * 0.5 || tx > cx + tapeW * 0.5) continue;
+      c.beginPath(); c.moveTo(tx, tapeY - 6); c.lineTo(tx, tapeY);
+      this._strokePath(ink, 1.1);
+      const lbl = deg === 0 ? 'N' : deg === 90 ? 'E' : deg === 180 ? 'S' : deg === 270 ? 'O' : String(deg).padStart(3, '0');
+      this._drawText(lbl, tx, tapeY - 10, ink, 'center', 9);
+    }
+    // Index triangulaire cap courant
+    c.beginPath();
+    c.moveTo(cx, tapeY + 2); c.lineTo(cx - 4, tapeY + 8); c.lineTo(cx + 4, tapeY + 8); c.closePath();
+    this._strokePath(ink, 1.1);
+
+    // 3. Horloge REC & coordonnées GPS du point visé
+    this._drawText(`● REC  ${fmtClock(state.missionTime)}`, 28, recY, ink, 'left', 10);
+    if (state.aimPoint) {
+      this._drawText(fmtGeo(state.aimPoint.x, state.aimPoint.z), w - 28, recY, ink, 'right', 10);
     }
 
-    const optics = state.opticsMode;
-    const ink =
-      optics === 'BHOT'
-        ? 'rgba(18, 22, 24, 0.88)'
-        : optics === 'WHOT'
-          ? 'rgba(240, 246, 242, 0.88)'
-          : 'rgba(110, 245, 188, 0.88)';
-    const inkDim =
-      optics === 'BHOT'
-        ? 'rgba(18, 22, 24, 0.36)'
-        : optics === 'WHOT'
-          ? 'rgba(240, 246, 242, 0.32)'
-          : 'rgba(110, 245, 188, 0.28)';
-
-    // 1. Cadre optique d'angle subtil
-    const pad = 28;
-    const arm = 26;
-    ctx.strokeStyle = inkDim;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(pad, pad + arm); ctx.lineTo(pad, pad); ctx.lineTo(pad + arm, pad);
-    ctx.moveTo(w - pad - arm, pad); ctx.lineTo(w - pad, pad); ctx.lineTo(w - pad, pad + arm);
-    ctx.moveTo(pad, h - pad - arm); ctx.lineTo(pad, h - pad); ctx.lineTo(pad + arm, h - pad);
-    ctx.moveTo(w - pad - arm, h - pad); ctx.lineTo(w - pad, h - pad); ctx.lineTo(w - pad, h - pad - arm);
-    ctx.stroke();
-
-    // 2. Losanges IFF alliés & marqueur Zone Sûre
+    // 4. Repère sobre Zone Sûre + IFF alliés + chevrons menaces lourdes hors champ
     const camera = state.camera;
-    const szPos = this._project(SAFE_ZONE.x, getTerrainHeight(SAFE_ZONE.x, SAFE_ZONE.z) + 4, SAFE_ZONE.z, camera);
-    if (szPos.inFront && szPos.sx > 20 && szPos.sx < w - 20 && szPos.sy > 20 && szPos.sy < h - 20) {
-      ctx.strokeStyle = optics === 'BHOT' ? '#0f5c41' : '#58ffbc';
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.arc(szPos.sx, szPos.sy, 11, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.font = '600 10px ui-monospace, Consolas, monospace';
-      ctx.fillStyle = optics === 'BHOT' ? '#0f5c41' : '#7affc9';
-      ctx.fillText('ZONE SÛRE', szPos.sx + 14, szPos.sy + 3);
+    const sz = this._project(SAFE_ZONE.x, getTerrainHeight(SAFE_ZONE.x, SAFE_ZONE.z) + 5, SAFE_ZONE.z, camera);
+    if (sz.inFront && sz.sx > 30 && sz.sx < w - 30 && sz.sy > 30 && sz.sy < h - 30) {
+      c.beginPath(); c.arc(sz.sx, sz.sy, 9, 0, Math.PI * 2);
+      this._strokePath(ink, 1.1);
+      this._drawText(`ZONE SÛRE ${Math.round(state.safeZoneIntegrity)}%`, sz.sx + 13, sz.sy + 3, ink, 'left', 9);
     }
 
     for (const u of state.units) {
       if (!u.alive || u.evacuated) continue;
       if (u.faction === 'ally') {
-        const p = this._project(u.x, u.y + 3.4, u.z, camera);
+        const p = this._project(u.x, u.y + 4.5, u.z, camera);
         if (!p.inFront || p.sx < 0 || p.sx > w || p.sy < 0 || p.sy > h) continue;
-        ctx.strokeStyle = u.type === 'paratrooper' ? '#4ef09c' : '#69b8ff';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(p.sx, p.sy - 5);
-        ctx.lineTo(p.sx + 5, p.sy);
-        ctx.lineTo(p.sx, p.sy + 5);
-        ctx.lineTo(p.sx - 5, p.sy);
-        ctx.closePath();
-        ctx.stroke();
-      } else if (u.type === 'rebel_tank' || u.type === 'mutant' || u.type === 'rebel_heli') {
+        c.beginPath();
+        c.moveTo(p.sx, p.sy - 5); c.lineTo(p.sx + 5, p.sy);
+        c.lineTo(p.sx, p.sy + 5); c.lineTo(p.sx - 5, p.sy);
+        c.closePath();
+        this._strokePath(ink, 1.0);
+      } else if (u.type === 'rebel_tank' || u.type === 'rebel_sam' || u.type === 'rebel_heli') {
         const p = this._project(u.x, u.y + 4, u.z, camera);
-        // Marqueur bord d'écran pour menace lourde hors champ
-        if (!p.inFront || p.sx < 24 || p.sx > w - 24 || p.sy < 24 || p.sy > h - 24) {
+        if (p.inFront && p.sx > 34 && p.sx < w - 34 && p.sy > 54 && p.sy < h - 64) {
+          if (u.type === 'rebel_sam') {
+            c.beginPath(); c.arc(p.sx, p.sy, 14, 0, Math.PI * 2);
+            this._strokePath(RED, 1.4);
+            this._drawText('SAM', p.sx, p.sy - 18, RED, 'center', 9);
+          }
+        } else {
           let ex = p.sx - w * 0.5;
           let ey = p.sy - h * 0.5;
           if (!p.inFront) { ex = -ex; ey = -ey; }
           const len = Math.max(1, Math.hypot(ex, ey));
-          const cx = w * 0.5 + (ex / len) * Math.min(w * 0.44, h * 0.44);
-          const cy = h * 0.5 + (ey / len) * Math.min(w * 0.42, h * 0.42);
-          ctx.fillStyle = u.type === 'mutant' ? '#ff2d66' : '#ff8c38';
-          ctx.beginPath();
-          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-          ctx.fill();
+          const cxEdge = w * 0.5 + (ex / len) * Math.min(w * 0.44, h * 0.42);
+          const cyEdge = h * 0.5 + (ey / len) * Math.min(w * 0.42, h * 0.40);
+          c.beginPath(); c.arc(cxEdge, cyEdge, 4, 0, Math.PI * 2);
+          this._strokePath(u.type === 'rebel_sam' ? RED : ink, 1.3);
         }
       }
     }
 
-    // 3. Réticule de tir ou de largage suivant le curseur souris
-    const mx = state.mouseX;
-    const my = state.mouseY;
+    // 5. Repères ETA d'impact des obus actuellement en vol !
+    for (const pr of state.flyingProjectiles) {
+      if (!pr.state.targetPos || pr.weaponKey === 'cannon25') continue;
+      const p = this._project(pr.state.targetPos.x, pr.state.targetPos.y + 1, pr.state.targetPos.z, camera);
+      if (!p.inFront) continue;
+      const rem = Math.max(0, pr.state.expectedTof - pr.state.age);
+      const r = 6 + Math.min(18, rem * 6);
+      c.beginPath(); c.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+      this._strokePath(dim, 1.0);
+      this._drawText(`${rem.toFixed(1).replace('.', ',')}s`, p.sx, p.sy + r + 10, dim, 'center', 9);
+    }
+
+    // 6. Réticule de tir (centré en mode Pointer Lock, ou sur le curseur)
+    const rx = state.aimScreenX;
+    const ry = state.aimScreenY;
 
     if (state.dropMode) {
-      ctx.strokeStyle = '#4ef09c';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      ctx.arc(mx, my, 32, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(mx - 10, my); ctx.lineTo(mx + 10, my);
-      ctx.moveTo(mx, my - 10); ctx.lineTo(mx, my + 10);
-      ctx.stroke();
-      ctx.font = '700 11px ui-monospace, Consolas, monospace';
-      ctx.fillStyle = '#4ef09c';
-      ctx.textAlign = 'center';
-      ctx.fillText('CLIC GAUCHE : LARGUER ESCOUADE | ÉCHAP : ANNULER', mx, my + 50);
-      ctx.textAlign = 'left';
+      c.beginPath(); c.arc(rx, ry, 28, 0, Math.PI * 2);
+      this._strokePath(ink, 1.6);
+      c.beginPath(); c.moveTo(rx - 10, ry); c.lineTo(rx + 10, ry); c.moveTo(rx, ry - 10); c.lineTo(rx, ry + 10);
+      this._strokePath(ink, 1.3);
+      this._drawText('CLIC : LARGUER SECTION  ·  ÉCHAP : ANNULER', rx, ry + 46, ink, 'center', 10);
     } else {
       const wId = state.activeWeapon;
-      const wState = state.weapons[wId];
+      const ws = state.weapons[wId];
       const spec = WEAPONS[wId];
-      const isEmpty = wState.ammo <= 0;
-      const isObstructed = state.aimSolution?.obstructed;
-      const retColor = isEmpty
-        ? '#ff5555'
-        : isObstructed
-          ? '#ff9d42'
-          : ink;
-
-      ctx.strokeStyle = retColor;
-      ctx.fillStyle = retColor;
-      ctx.lineWidth = 1.6;
+      const col = ws.ammo <= 0 || state.aimSolution?.obstructed ? RED : ink;
 
       if (wId === 'cannon25') {
-        const gap = 8;
-        const len = 18;
-        ctx.beginPath();
-        ctx.moveTo(mx - gap - len, my); ctx.lineTo(mx - gap, my);
-        ctx.moveTo(mx + gap, my); ctx.lineTo(mx + gap + len, my);
-        ctx.moveTo(mx, my - gap - len); ctx.lineTo(mx, my - gap);
-        ctx.moveTo(mx, my + gap); ctx.lineTo(mx, my + gap + len);
-        ctx.stroke();
-        // Arc de chauffe du canon 25 mm
-        const heat = wState.heat || 0;
-        if (heat > 0.02) {
-          ctx.strokeStyle = wState.overheated ? '#ff4444' : heat > 0.7 ? '#ffaa38' : retColor;
-          ctx.lineWidth = 2.6;
-          ctx.beginPath();
-          ctx.arc(mx, my, 24, -Math.PI * 0.5, -Math.PI * 0.5 + heat * Math.PI * 2);
-          ctx.stroke();
+        const g = 7; const l = 17;
+        c.beginPath();
+        c.moveTo(rx - g - l, ry); c.lineTo(rx - g, ry);
+        c.moveTo(rx + g, ry); c.lineTo(rx + g + l, ry);
+        c.moveTo(rx, ry - g - l); c.lineTo(rx, ry - g);
+        c.moveTo(rx, ry + g); c.lineTo(rx, ry + g + l);
+        this._strokePath(col, 1.4);
+        if (ws.heat > 0.03) {
+          c.beginPath();
+          c.arc(rx, ry, 22, -Math.PI * 0.5, -Math.PI * 0.5 + ws.heat * Math.PI * 2);
+          this._strokePath(ws.overheated ? RED : ink, 2.2);
         }
       } else if (wId === 'cannon40') {
         const r = 24;
-        ctx.beginPath();
-        ctx.moveTo(mx - r, my - 10); ctx.lineTo(mx - r, my - r); ctx.lineTo(mx - 10, my - r);
-        ctx.moveTo(mx + 10, my - r); ctx.lineTo(mx + r, my - r); ctx.lineTo(mx + r, my - 10);
-        ctx.moveTo(mx - r, my + 10); ctx.lineTo(mx - r, my + r); ctx.lineTo(mx - 10, my + r);
-        ctx.moveTo(mx + 10, my + r); ctx.lineTo(mx + r, my + r); ctx.lineTo(mx + r, my + 10);
-        ctx.stroke();
-        // Point central
-        ctx.beginPath();
-        ctx.arc(mx, my, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-        // Indicateur chargeur / rechargement
-        if (wState.reloading) {
-          const p = 1 - wState.reloadTimer / wState.reloadTotal;
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(mx, my, 32, -Math.PI * 0.5, -Math.PI * 0.5 + p * Math.PI * 2);
-          ctx.stroke();
+        c.beginPath();
+        c.moveTo(rx - r, ry - 9); c.lineTo(rx - r, ry - r); c.lineTo(rx - 9, ry - r);
+        c.moveTo(rx + 9, ry - r); c.lineTo(rx + r, ry - r); c.lineTo(rx + r, ry - 9);
+        c.moveTo(rx - r, ry + 9); c.lineTo(rx - r, ry + r); c.lineTo(rx - 9, ry + r);
+        c.moveTo(rx + 9, ry + r); c.lineTo(rx + r, ry + r); c.lineTo(rx + r, ry + 9);
+        this._strokePath(col, 1.5);
+        c.beginPath(); c.arc(rx, ry, 1.8, 0, Math.PI * 2);
+        this._strokePath(col, 1.2);
+        if (ws.reloading) {
+          const p = 1 - ws.reloadTimer / ws.reloadTotal;
+          c.beginPath(); c.arc(rx, ry, 32, -Math.PI * 0.5, -Math.PI * 0.5 + p * Math.PI * 2);
+          this._strokePath(ink, 2.2);
         }
       } else {
-        // 105 mm : grand cadre d'artillerie
-        const r = 34;
-        ctx.strokeRect(mx - r, my - r, r * 2, r * 2);
-        ctx.beginPath();
-        ctx.moveTo(mx - r - 12, my); ctx.lineTo(mx - 10, my);
-        ctx.moveTo(mx + 10, my); ctx.lineTo(mx + r + 12, my);
-        ctx.moveTo(mx, my - r - 12); ctx.lineTo(mx, my - 10);
-        ctx.moveTo(mx, my + 10); ctx.lineTo(mx, my + r + 12);
-        ctx.stroke();
-        if (wState.reloading) {
-          const p = 1 - wState.reloadTimer / wState.reloadTotal;
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(mx, my, 42, -Math.PI * 0.5, -Math.PI * 0.5 + p * Math.PI * 2);
-          ctx.stroke();
+        // 105 mm : grand cadre AC-130 iconique
+        const r = 40;
+        c.beginPath(); c.rect(rx - r, ry - r, r * 2, r * 2);
+        this._strokePath(col, 1.5);
+        c.beginPath();
+        c.moveTo(rx - r - 18, ry); c.lineTo(rx - 10, ry);
+        c.moveTo(rx + 10, ry); c.lineTo(rx + r + 18, ry);
+        c.moveTo(rx, ry - r - 18); c.lineTo(rx, ry - 10);
+        c.moveTo(rx, ry + 10); c.lineTo(rx, ry + r + 18);
+        this._strokePath(col, 1.2);
+        if (ws.reloading) {
+          const p = 1 - ws.reloadTimer / ws.reloadTotal;
+          c.beginPath(); c.arc(rx, ry, 50, -Math.PI * 0.5, -Math.PI * 0.5 + p * Math.PI * 2);
+          this._strokePath(ink, 2.5);
         }
       }
 
-      // Données balistiques près du réticule
-      ctx.font = '600 11px ui-monospace, Consolas, monospace';
+      // Hitmarker (×) net
+      if (this.hitAlpha > 0.02) {
+        const hmCol = this.killAlpha > 0.05 ? RED : ink;
+        c.save();
+        c.globalAlpha = Math.max(this.hitAlpha, this.killAlpha);
+        c.beginPath();
+        c.moveTo(rx - 12, ry - 12); c.lineTo(rx - 5, ry - 5);
+        c.moveTo(rx + 12, ry - 12); c.lineTo(rx + 5, ry - 5);
+        c.moveTo(rx - 12, ry + 12); c.lineTo(rx - 5, ry + 5);
+        c.moveTo(rx + 12, ry + 12); c.lineTo(rx + 5, ry + 5);
+        this._strokePath(hmCol, 1.8);
+        c.restore();
+      }
+
+      // Données balistiques sobres collées au réticule
       if (state.aimSolution) {
-        ctx.fillText(`TdV ${state.aimSolution.tof.toFixed(2)}s`, mx + 38, my - 6);
-        ctx.fillText(`${Math.round(state.aimSolution.slantDist)}m`, mx + 38, my + 9);
-        if (isObstructed) {
-          ctx.fillStyle = '#ff6b4a';
-          ctx.fillText('OBSTACLE', mx + 38, my + 24);
+        this._drawText(`TdV ${state.aimSolution.tof.toFixed(1).replace('.', ',')}s`, rx + 46, ry - 4, ink, 'left', 10);
+        this._drawText(`${Math.round(state.aimSolution.slantDist)}m`, rx + 46, ry + 10, dim, 'left', 9);
+        if (state.aimSolution.obstructed) {
+          this._drawText('OBSTACLE', rx + 46, ry + 24, RED, 'left', 10);
         }
       }
-      if (isEmpty) {
-        ctx.fillStyle = '#ff5555';
-        ctx.textAlign = 'center';
-        ctx.fillText('MUNITIONS ÉPUISÉES — [B] BASE', mx, my - 42);
-        ctx.textAlign = 'left';
-      } else if (wState.overheated) {
-        ctx.fillStyle = '#ff5555';
-        ctx.textAlign = 'center';
-        ctx.fillText('SURCHAUFFE', mx, my - 34);
-        ctx.textAlign = 'left';
-      } else if (spec.magSize > 1 && wState.reloading) {
-        ctx.textAlign = 'center';
-        ctx.fillText('RECHARGEMENT…', mx, my - 38);
-        ctx.textAlign = 'left';
+      if (ws.ammo <= 0) {
+        this._drawText('VIDE — [B] BASE', rx, ry - 48, RED, 'center', 10);
+      } else if (ws.overheated) {
+        this._drawText('SURCHAUFFE', rx, ry - 38, RED, 'center', 10);
+      } else if (spec.magSize > 1 && ws.reloading) {
+        this._drawText('RECH.', rx, ry - 42, ink, 'center', 9);
+      }
+
+      // Gain argent fugace près du réticule
+      if (this.cashPopAge < 1.35) {
+        c.save();
+        c.globalAlpha = 1 - this.cashPopAge / 1.35;
+        this._drawText(`+${euros(this.cashPop)}`, rx - 46, ry - 14 - this.cashPopAge * 16, ink, 'right', 10);
+        c.restore();
       }
     }
 
-    // 4. Flash de bordure rouge en cas de tir ami
-    if (this.friendlyFlashTimer > 0) {
-      this.friendlyFlashTimer = Math.max(0, this.friendlyFlashTimer - dt);
-      const alpha = Math.min(0.65, this.friendlyFlashTimer * 0.8);
-      ctx.strokeStyle = `rgba(255, 50, 50, ${alpha})`;
-      ctx.lineWidth = 14;
-      ctx.strokeRect(0, 0, w, h);
-      ctx.fillStyle = `rgba(255, 80, 80, ${Math.min(1, this.friendlyFlashTimer * 1.4)})`;
-      ctx.font = '700 16px ui-monospace, Consolas, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('⚠ ATTENTION — TIR AMI !', w * 0.5, 92);
-      ctx.textAlign = 'left';
+    // 7. Alerte SAM rouge (verrouillage ou missile en approche !)
+    if (state.samMissiles.length > 0) {
+      const soonest = state.samMissiles.reduce((a, b) => ((a.eta - a.age) < (b.eta - b.age) ? a : b));
+      const tLeft = Math.max(0, soonest.eta - soonest.age);
+      const label = soonest.distracted
+        ? 'LEURRES EFFICACES — MISSILE DÉVIÉ'
+        : `⚠ MISSILE SOL-AIR — IMPACT ${tLeft.toFixed(1).replace('.', ',')}s — [F] LEURRES`;
+      this._drawText(label, cx, 78, soonest.distracted ? ink : RED, 'center', 14);
+    } else if (state.samLock > 0.05) {
+      this._drawText(`VERROUILLAGE RADAR SAM ${Math.round(state.samLock * 100)}%`, cx, 78, RED, 'center', 13);
     }
 
-    ctx.restore();
+    // 8. Flash tir ami
+    if (this.friendlyFlash > 0) {
+      this.friendlyFlash = Math.max(0, this.friendlyFlash - dt);
+      c.strokeStyle = `rgba(255, 59, 47, ${Math.min(0.65, this.friendlyFlash * 0.8)})`;
+      c.lineWidth = 10;
+      c.strokeRect(0, 0, w, h);
+      this._drawText('⚠ TIR AMI — CESSEZ LE FEU', cx, 106, RED, 'center', 14);
+    }
+
+    c.restore();
   }
 
   updateDomHud(state, dom) {
-    dom.waveLabel.textContent = state.inLull
+    dom.waveText.textContent = state.inLull
       ? `ACCALMIE → V${Math.min(5, state.waveNumber + 1)}`
-      : `VAGUE ${state.waveNumber} / ${state.totalWaves}`;
-    dom.hostileCount.textContent = String(state.counts.hostiles);
-    dom.safeZoneText.textContent = `${Math.round(state.safeZoneIntegrity)}%`;
-    dom.safeZoneBar.style.width = `${Math.max(0, Math.min(100, state.safeZoneIntegrity))}%`;
-    dom.safeZoneBar.classList.toggle('danger', state.safeZoneIntegrity < 35);
+      : `VAGUE ${state.waveNumber}/${state.totalWaves}`;
+    dom.hostilesText.textContent = String(state.counts.hostiles);
+    dom.evacText.textContent = `${state.civiliansEvacuated} / -${state.civiliansLost}`;
+    dom.hullText.textContent = `CELLULE ${state.hullHp}/${state.hullMax}`;
+    dom.hullText.classList.toggle('danger', state.hullHp <= 1);
 
-    dom.civEvac.textContent = String(state.civiliansEvacuated);
-    dom.civLost.textContent = `${state.civiliansLost}/${RULES.maxCivilianDeaths}`;
-    dom.scoreText.textContent = String(state.score);
-
-    dom.opticsText.textContent = state.opticsMode;
-    dom.zoomText.textContent = state.zoomLabel;
-    dom.altText.textContent = `${Math.round(state.altitude)}m`;
-    dom.radText.textContent = `${Math.round(state.radius)}m`;
+    dom.opticsText.textContent = `${state.opticsMode}  ${state.zoomLabel}`;
+    dom.flightText.textContent = `ALT ${Math.round(state.altitude)}m · R ${Math.round(state.radius)}m`;
 
     const mm = Math.floor(state.fuelRemaining / 60);
     const ss = String(Math.floor(state.fuelRemaining % 60)).padStart(2, '0');
     dom.fuelText.textContent = `${mm}:${ss}`;
-    const fuelPct = (state.fuelRemaining / RULES.fuelMaxSeconds) * 100;
-    dom.fuelBar.style.width = `${Math.max(0, fuelPct)}%`;
-    dom.fuelBar.classList.toggle('danger', state.fuelRemaining < 45);
+    dom.fuelText.classList.toggle('danger', state.fuelRemaining < 50);
 
-    dom.creditText.textContent = `${Math.floor(state.sortieCredit)} CR (+${state.creditRate.toFixed(1)}/s)`;
-    dom.dropText.textContent = `${state.dropsAvailable}`;
+    dom.cashText.textContent = euros(state.bankedCash + state.sortieCash);
+    dom.flaresText.textContent = `[F] LEURRES ${state.flares}`;
+    dom.dropText.textContent = `[G] SECT. ${state.dropsAvailable}`;
     dom.dropBtn.classList.toggle('active', state.dropMode);
     dom.rtbBtn.classList.toggle('pulse', state.rtbReminderDue);
 
-    // Slots des 3 canons
     for (const wId of WEAPON_ORDER) {
       const el = dom.weaponSlots[wId];
       const ws = state.weapons[wId];
       const spec = WEAPONS[wId];
       el.classList.toggle('active', state.activeWeapon === wId);
       el.classList.toggle('empty', ws.ammo <= 0);
-      const countEl = el.querySelector('.ammo-count');
-      if (spec.magSize > 1) {
-        countEl.textContent = `${ws.mag}/${ws.ammo}`;
-      } else {
-        countEl.textContent = `${ws.ammo}`;
-      }
-      const statusEl = el.querySelector('.ammo-status');
-      if (ws.ammo <= 0) statusEl.textContent = 'VIDE';
-      else if (ws.overheated) statusEl.textContent = 'CHAUD';
-      else if (ws.reloading) statusEl.textContent = 'RECH.';
-      else statusEl.textContent = '';
+      el.querySelector('.ammo-count').textContent =
+        spec.magSize > 1 ? `${ws.mag}/${ws.ammo}` : String(ws.ammo);
     }
   }
 }

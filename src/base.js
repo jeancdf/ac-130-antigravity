@@ -1,5 +1,5 @@
-// Économie, retour à la base (RTB), améliorations et combat accéléré hors zone
-// JS pur (aucune dépendance Three.js) pour tests headless.
+// Économie en euros (€), retour base (RTB), réparations cellule, leurres, améliorations
+// et combat accéléré hors zone (100% JS pur).
 
 import { AMMO_PACKS, RULES, UPGRADES, WEAPON_ORDER, WEAPONS } from './config.js';
 
@@ -12,8 +12,8 @@ export class BaseManager {
     this.sortieNumber = 1;
     this.timeOnStation = 0;
     this.fuelRemaining = RULES.fuelMaxSeconds;
-    this.sortieCredit = 0;
-    this.bankedCredits = RULES.initialCredits;
+    this.sortieCash = 0;
+    this.bankedCash = RULES.initialCash;
     this.rtbReminderSent = false;
     this.rtbReminderDue = false;
     this.upgradeLevels = {
@@ -21,119 +21,85 @@ export class BaseManager {
       up_40: 0,
       up_105: 0,
       up_optics: 0,
+      up_hull: 0,
       up_squad: 0,
     };
   }
 
-  /**
-   * Multiplicateur de crédit de station issu de l'amélioration Optique.
-   */
-  getCreditMultiplier() {
+  getCashMultiplier() {
     const lvl = this.upgradeLevels.up_optics || 0;
-    if (lvl >= 3) return 1.22;
-    if (lvl === 2) return 1.1;
+    if (lvl >= 3) return 1.3;
+    if (lvl === 2) return 1.15;
     return 1.0;
   }
 
   /**
-   * Courbe de crédit risque / récompense :
-   * 0-60s : 1.6 CR/s | 60-130s : 2.6 CR/s | >130s : 3.8 CR/s
+   * Prime d'endurance sur zone (€/s) : rester plus longtemps paie davantage.
    */
-  getCurrentCreditRate() {
-    let rate = 1.6;
-    if (this.timeOnStation >= 130) rate = 3.8;
-    else if (this.timeOnStation >= 60) rate = 2.6;
-    return rate * this.getCreditMultiplier();
+  getCurrentCashRate() {
+    let rate = 18;
+    if (this.timeOnStation >= 150) rate = 44;
+    else if (this.timeOnStation >= 75) rate = 30;
+    return rate * this.getCashMultiplier();
   }
 
-  /**
-   * Met à jour le temps sur zone, le carburant et le crédit accumulé.
-   * Retourne les alertes éventuelles ('reminder' | 'low_fuel' | null).
-   */
   tick(dt, lowAmmoFlag = false) {
     this.timeOnStation += dt;
     this.fuelRemaining = Math.max(0, this.fuelRemaining - dt);
-
-    const rate = this.getCurrentCreditRate();
-    const nextCredit = this.sortieCredit + rate * dt;
-    this.sortieCredit = Math.min(RULES.maxCreditPerSortie, nextCredit);
+    this.sortieCash = Math.min(RULES.maxCashPerSortie, this.sortieCash + this.getCurrentCashRate() * dt);
 
     let alert = null;
-    if (
-      !this.rtbReminderSent &&
-      (this.timeOnStation >= RULES.rtbReminderInterval || lowAmmoFlag)
-    ) {
+    if (!this.rtbReminderSent && (this.timeOnStation >= RULES.rtbReminderInterval || lowAmmoFlag)) {
       this.rtbReminderSent = true;
       this.rtbReminderDue = true;
       alert = lowAmmoFlag ? 'low_ammo' : 'reminder';
     }
-
-    if (this.fuelRemaining <= 0) {
-      alert = 'fuel_empty';
-    }
-
+    if (this.fuelRemaining <= 0) alert = 'fuel_empty';
     return alert;
   }
 
-  addCombatCredit(amount) {
+  addCombatCash(amount) {
     if (amount <= 0) return;
-    this.sortieCredit = Math.min(
-      RULES.maxCreditPerSortie,
-      this.sortieCredit + amount
-    );
+    this.sortieCash = Math.min(RULES.maxCashPerSortie, this.sortieCash + amount);
   }
 
   spendPenalty(amount) {
     if (amount <= 0) return;
-    const fromSortie = Math.min(this.sortieCredit, amount);
-    this.sortieCredit -= fromSortie;
+    const fromSortie = Math.min(this.sortieCash, amount);
+    this.sortieCash -= fromSortie;
     const rem = amount - fromSortie;
-    if (rem > 0) {
-      this.bankedCredits = Math.max(0, this.bankedCredits - rem);
-    }
+    if (rem > 0) this.bankedCash = Math.max(0, this.bankedCash - rem);
   }
 
-  getTotalSpendableCredits() {
-    return Math.floor(this.bankedCredits + this.sortieCredit);
-  }
-
-  /**
-   * Encaisse le crédit de sortie à l'atterrissage sur la base.
-   */
   landAtBase() {
-    const earned = Math.floor(this.sortieCredit);
-    this.bankedCredits += earned;
-    this.sortieCredit = 0;
+    const earned = Math.round(this.sortieCash);
+    this.bankedCash += earned;
+    this.sortieCash = 0;
     return earned;
   }
 
-  /**
-   * Prépare le redécollage vers la zone de combat.
-   */
   launchNextSortie() {
     this.sortieNumber += 1;
     this.timeOnStation = 0;
     this.fuelRemaining = RULES.fuelMaxSeconds;
-    this.sortieCredit = 0;
+    this.sortieCash = 0;
     this.rtbReminderSent = false;
     this.rtbReminderDue = false;
   }
 
-  /**
-   * Retourne les modificateurs actifs calculés depuis les améliorations achetées.
-   */
   getModifiers() {
-    const u25 = this.upgradeLevels.up_25;
-    const u40 = this.upgradeLevels.up_40;
-    const u105 = this.upgradeLevels.up_105;
-    const uOpt = this.upgradeLevels.up_optics;
-    const uSq = this.upgradeLevels.up_squad;
+    const u25 = this.upgradeLevels.up_25 || 0;
+    const u40 = this.upgradeLevels.up_40 || 0;
+    const u105 = this.upgradeLevels.up_105 || 0;
+    const uOpt = this.upgradeLevels.up_optics || 0;
+    const uHull = this.upgradeLevels.up_hull || 0;
+    const uSq = this.upgradeLevels.up_squad || 0;
 
     return {
       cannon25: {
         fireRateMult: [1.0, 1.15, 1.3, 1.45][u25],
-        heatMult: [1.0, 0.82, 0.68, 0.55][u25],
-        ammoBonusMax: [0, 60, 120, 200][u25],
+        heatMult: [1.0, 0.8, 0.65, 0.52][u25],
+        ammoBonusMax: [0, 80, 160, 240][u25],
         splashMult: 1.0,
         reloadMult: 1.0,
       },
@@ -147,12 +113,15 @@ export class BaseManager {
       cannon105: {
         fireRateMult: 1.0,
         heatMult: 1.0,
-        ammoBonusMax: [0, 5, 10, 16][u105],
-        splashMult: [1.0, 1.15, 1.28, 1.4][u105],
+        ammoBonusMax: [0, 6, 12, 18][u105],
+        splashMult: [1.0, 1.15, 1.28, 1.42][u105],
         reloadMult: [1.0, 0.84, 0.72, 0.62][u105],
       },
       spreadMult: [1.0, 0.78, 0.62, 0.48][uOpt],
       opticsLevel: uOpt,
+      hullMax: RULES.hullMax + (uHull >= 2 ? 2 : uHull >= 1 ? 1 : 0),
+      flaresMax: RULES.flaresMax + (uHull >= 3 ? 4 : uHull >= 1 ? 2 : 0),
+      flareWindow: RULES.flareDistractWindow + (uHull >= 2 ? 1.0 : 0),
       squadSize: RULES.dropSquadSize + (uSq >= 3 ? 2 : uSq >= 1 ? 1 : 0),
       dropsMaxBonus: uSq >= 2 ? 2 : uSq >= 1 ? 1 : 0,
       allyDamageMult: uSq >= 2 ? 1.2 : 1.0,
@@ -161,9 +130,7 @@ export class BaseManager {
   }
 
   getWeaponMaxAmmo(weaponId) {
-    const base = WEAPONS[weaponId].ammoMax;
-    const mods = this.getModifiers();
-    return base + (mods[weaponId]?.ammoBonusMax || 0);
+    return WEAPONS[weaponId].ammoMax + (this.getModifiers()[weaponId]?.ammoBonusMax || 0);
   }
 
   getMaxDrops() {
@@ -172,101 +139,91 @@ export class BaseManager {
 
   buyAmmoPack(packId, state) {
     const pack = AMMO_PACKS.find((p) => p.id === packId);
-    if (!pack) return { ok: false, reason: 'Pack inconnu.' };
-    if (this.bankedCredits < pack.cost) {
-      return { ok: false, reason: 'Crédits insuffisants.' };
-    }
+    if (!pack) return { ok: false, reason: 'Lot inconnu.' };
+    if (this.bankedCash < pack.cost) return { ok: false, reason: 'Fonds insuffisants.' };
 
     if (pack.weaponId) {
       const maxAmmo = this.getWeaponMaxAmmo(pack.weaponId);
       const curr = state.weapons[pack.weaponId].ammo;
-      if (curr >= maxAmmo) {
-        return { ok: false, reason: 'Stock déjà au maximum.' };
-      }
+      if (curr >= maxAmmo) return { ok: false, reason: 'Stock déjà maximal.' };
       state.weapons[pack.weaponId].ammo = Math.min(maxAmmo, curr + pack.amount);
-      this.bankedCredits -= pack.cost;
+      this.bankedCash -= pack.cost;
       return { ok: true, pack };
     }
-
+    if (pack.type === 'flares') {
+      const maxF = this.getModifiers().flaresMax;
+      if (state.flares >= maxF) return { ok: false, reason: 'Leurres au maximum.' };
+      state.flares = Math.min(maxF, state.flares + pack.amount);
+      this.bankedCash -= pack.cost;
+      return { ok: true, pack };
+    }
+    if (pack.type === 'hull') {
+      const maxH = this.getModifiers().hullMax;
+      if (state.hullHp >= maxH) return { ok: false, reason: 'Cellule intacte.' };
+      state.hullHp = Math.min(maxH, state.hullHp + pack.amount);
+      this.bankedCash -= pack.cost;
+      return { ok: true, pack };
+    }
     if (pack.type === 'drop') {
-      const maxDrops = this.getMaxDrops();
-      if (state.dropsAvailable >= maxDrops) {
-        return { ok: false, reason: 'Largages déjà au maximum.' };
-      }
-      state.dropsAvailable = Math.min(maxDrops, state.dropsAvailable + pack.amount);
-      this.bankedCredits -= pack.cost;
+      const maxD = this.getMaxDrops();
+      if (state.dropsAvailable >= maxD) return { ok: false, reason: 'Sections au maximum.' };
+      state.dropsAvailable = Math.min(maxD, state.dropsAvailable + pack.amount);
+      this.bankedCash -= pack.cost;
       return { ok: true, pack };
     }
-
     if (pack.type === 'repair') {
-      if (state.safeZoneIntegrity >= 100) {
-        return { ok: false, reason: 'Zone sûre intacte.' };
-      }
+      if (state.safeZoneIntegrity >= 100) return { ok: false, reason: 'Zone sûre intacte.' };
       state.safeZoneIntegrity = Math.min(100, state.safeZoneIntegrity + pack.amount);
-      this.bankedCredits -= pack.cost;
+      this.bankedCash -= pack.cost;
       return { ok: true, pack };
     }
-
-    return { ok: false, reason: 'Type non supporté.' };
+    return { ok: false, reason: 'Type non géré.' };
   }
 
   buyUpgrade(upgradeId, state) {
     const up = UPGRADES.find((u) => u.id === upgradeId);
     if (!up) return { ok: false, reason: 'Amélioration inconnue.' };
     const currLvl = this.upgradeLevels[upgradeId] || 0;
-    if (currLvl >= up.levels.length) {
-      return { ok: false, reason: 'Niveau maximal atteint.' };
-    }
-    const nextTier = up.levels[currLvl];
-    if (this.bankedCredits < nextTier.cost) {
-      return { ok: false, reason: 'Crédits insuffisants.' };
-    }
+    if (currLvl >= up.levels.length) return { ok: false, reason: 'Niveau maximal atteint.' };
+    const tier = up.levels[currLvl];
+    if (this.bankedCash < tier.cost) return { ok: false, reason: 'Fonds insuffisants.' };
 
-    this.bankedCredits -= nextTier.cost;
+    this.bankedCash -= tier.cost;
     this.upgradeLevels[upgradeId] = currLvl + 1;
 
-    // Bonus d'achat immédiat : léger appoint munitions ou largage débloqué
     if (upgradeId === 'up_25') {
-      const max = this.getWeaponMaxAmmo('cannon25');
-      state.weapons.cannon25.ammo = Math.min(max, state.weapons.cannon25.ammo + 40);
+      state.weapons.cannon25.ammo = Math.min(this.getWeaponMaxAmmo('cannon25'), state.weapons.cannon25.ammo + 60);
     } else if (upgradeId === 'up_40') {
-      const max = this.getWeaponMaxAmmo('cannon40');
-      state.weapons.cannon40.ammo = Math.min(max, state.weapons.cannon40.ammo + 10);
+      state.weapons.cannon40.ammo = Math.min(this.getWeaponMaxAmmo('cannon40'), state.weapons.cannon40.ammo + 12);
     } else if (upgradeId === 'up_105') {
-      const max = this.getWeaponMaxAmmo('cannon105');
-      state.weapons.cannon105.ammo = Math.min(max, state.weapons.cannon105.ammo + 3);
+      state.weapons.cannon105.ammo = Math.min(this.getWeaponMaxAmmo('cannon105'), state.weapons.cannon105.ammo + 4);
+    } else if (upgradeId === 'up_hull') {
+      state.hullHp = Math.min(this.getModifiers().hullMax, state.hullHp + 1);
+      state.flares = Math.min(this.getModifiers().flaresMax, state.flares + 2);
     } else if (upgradeId === 'up_squad') {
-      const maxD = this.getMaxDrops();
-      state.dropsAvailable = Math.min(maxD, state.dropsAvailable + 1);
+      state.dropsAvailable = Math.min(this.getMaxDrops(), state.dropsAvailable + 1);
     }
-
     return { ok: true, level: this.upgradeLevels[upgradeId], upgrade: up };
   }
 
-  /**
-   * Ravitaillement rapide équilibré : achète en priorité 25 mm, 40 mm et 105 mm.
-   */
   quickResupply(state) {
     const bought = [];
     for (const wId of WEAPON_ORDER) {
       const pack = AMMO_PACKS.find((p) => p.weaponId === wId);
       if (!pack) continue;
-      let tries = 0;
-      while (tries < 2 && state.weapons[wId].ammo < this.getWeaponMaxAmmo(wId) && this.bankedCredits >= pack.cost) {
-        const res = this.buyAmmoPack(pack.id, state);
-        if (!res.ok) break;
-        bought.push(pack.label);
-        tries++;
+      for (let i = 0; i < 2; i++) {
+        if (state.weapons[wId].ammo >= this.getWeaponMaxAmmo(wId) || this.bankedCash < pack.cost) break;
+        const r = this.buyAmmoPack(pack.id, state);
+        if (r.ok) bought.push(pack.label);
       }
+    }
+    if (state.flares < this.getModifiers().flaresMax && this.bankedCash >= 550) {
+      const r = this.buyAmmoPack('pack_flares', state);
+      if (r.ok) bought.push(r.pack.label);
     }
     return bought;
   }
 
-  /**
-   * Simule un combat accéléré au sol pendant le transit vers/depuis la base.
-   * Pendant une accalmie inter-vague, aucun dégât n'est infligé.
-   * Pendant une vague active, le retour a un vrai coût mesuré (sans défaite injuste instantanée).
-   */
   simulateAcceleratedGroundCombat(simState, durationSec = RULES.rtbFastForwardSeconds) {
     if (simState.inLull) {
       return {
@@ -278,33 +235,18 @@ export class BaseManager {
       };
     }
 
-    const allyPower = Math.max(1, simState.activeAlliesCount || 0) * (1 + this.upgradeLevels.up_squad * 0.15);
+    const allyPower = Math.max(1, simState.activeAlliesCount || 0) * (1 + (this.upgradeLevels.up_squad || 0) * 0.15);
     const hostileCount = Math.max(0, simState.activeHostilesCount || 0);
     const heavyCount = Math.max(0, simState.heavyHostilesCount || 0);
 
-    // Les troupes au sol abattent une fraction réaliste des menaces légères
-    const killCap = Math.max(0, Math.round((allyPower * durationSec) / 28));
+    const killCap = Math.max(0, Math.round((allyPower * durationSec) / 26));
     const hostilesKilledByAllies = Math.min(hostileCount, killCap);
-
-    // Les hostiles restants exercent une pression sur la zone sûre
     const remaining = Math.max(0, hostileCount - hostilesKilledByAllies);
-    const rawPressure = remaining * 0.35 + heavyCount * 2.1;
-    const rawDamage = (rawPressure * durationSec) / 14;
+    const rawDamage = ((remaining * 0.3 + heavyCount * 2.0) * durationSec) / 15;
     const safeZoneDamage = Math.min(18, Math.max(0, Math.round(rawDamage)));
+    const exposed = Math.max(0, simState.exposedCiviliansCount || 0);
+    const civiliansEndangered = exposed > 0 && remaining >= 6 ? Math.min(exposed, Math.min(2, Math.floor(remaining / 12))) : 0;
 
-    // Civils exposés hors de la zone sûre
-    const exposedCivs = Math.max(0, simState.exposedCiviliansCount || 0);
-    let civiliansEndangered = 0;
-    if (exposedCivs > 0 && remaining >= 4) {
-      civiliansEndangered = Math.min(exposedCivs, Math.min(2, Math.floor(remaining / 10)));
-    }
-
-    return {
-      duringLull: false,
-      durationSec,
-      hostilesKilledByAllies,
-      safeZoneDamage,
-      civiliansEndangered,
-    };
+    return { duringLull: false, durationSec, hostilesKilledByAllies, safeZoneDamage, civiliansEndangered };
   }
 }

@@ -9,213 +9,147 @@
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
-  <div id="optics-overlay"></div>
   <canvas id="hud-canvas"></canvas>
 
-  <!-- HUD en vol -->
+  <!-- HUD capteur minimaliste -->
   <div id="hud-layer" class="hidden">
-    <!-- Bandeau supérieur -->
-    <div class="hud-top">
-      <div class="hud-box hud-mission">
-        <div class="hud-row">
-          <span class="label">STATUT</span>
-          <span id="wave-label" class="value accent">VAGUE 1 / 5</span>
-        </div>
-        <div class="hud-row">
-          <span class="label">HOSTILES</span>
-          <span id="hostile-count" class="value warn">0</span>
-          <span class="label ml">SCORE</span>
-          <span id="score-text" class="value">0</span>
-        </div>
+    <div class="sensor-top">
+      <div class="sensor-top-left">
+        <span id="wave-text" class="chip accent">VAGUE 1/5</span>
+        <span class="chip">HOSTILES <strong id="hostiles-text">0</strong></span>
+        <span class="chip">CIVILS <strong id="evac-text">0 / -0</strong></span>
+        <span id="hull-text" class="chip">CELLULE 3/3</span>
       </div>
-
-      <div class="hud-box hud-safezone">
-        <div class="hud-row space">
-          <span class="label">ZONE SÛRE</span>
-          <span id="safezone-text" class="value accent">100%</span>
-        </div>
-        <div class="bar-track"><div id="safezone-bar" class="bar-fill"></div></div>
-        <div class="hud-row mt">
-          <span class="label">ÉVACUÉS</span>
-          <span id="civ-evac" class="value accent">0</span>
-          <span class="label ml">PERTES</span>
-          <span id="civ-lost" class="value">0/12</span>
-        </div>
-      </div>
-
-      <div class="hud-box hud-station">
-        <div class="hud-row space">
-          <span class="label">AUTONOMIE</span>
-          <span id="fuel-text" class="value">03:45</span>
-        </div>
-        <div class="bar-track"><div id="fuel-bar" class="bar-fill amber"></div></div>
-        <div class="hud-row space mt">
-          <span class="label">CRÉDIT SORTIE</span>
-          <span id="credit-text" class="value amber">0 CR</span>
-        </div>
+      <div class="sensor-top-right">
+        <span id="cash-text" class="chip cash">1 500 €</span>
+        <span id="fuel-text" class="chip">5:00</span>
       </div>
     </div>
 
-    <!-- Journal radio -->
     <div id="radio-log" class="radio-log"></div>
 
-    <!-- Infos optiques bas-gauche -->
-    <div class="hud-bottom-left">
-      <div class="hud-box hud-optics">
-        <div class="hud-row">
-          <span class="label">OPTIQUE</span>
-          <span id="optics-text" class="value accent">TV</span>
-          <span class="label ml">ZOOM</span>
-          <span id="zoom-text" class="value">1.0×</span>
-        </div>
-        <div class="hud-row">
-          <span class="label">ALT</span>
-          <span id="alt-text" class="value">235m</span>
-          <span class="label ml">RAYON</span>
-          <span id="rad-text" class="value">215m</span>
-        </div>
+    <!-- Bandeau bas austère type nacelle de visée -->
+    <div class="sensor-bottom">
+      <div class="sensor-meta">
+        <button id="btn-optics" class="s-btn" type="button" title="Basculer optique (V)"><span id="optics-text">WHOT  1,0×</span></button>
+        <span id="flight-text" class="s-dim">ALT 460m · R 440m</span>
       </div>
 
-      <div class="hud-actions">
-        <button id="btn-drop" class="hud-btn" type="button">[G] LARGAGE (<span id="drop-text">2</span>)</button>
-        <button id="btn-rtb" class="hud-btn rtb" type="button">[B] BASE</button>
-        <button id="btn-mute" class="hud-btn small" type="button">[M] SON</button>
+      <div class="weapon-strip">
+        <button id="slot-cannon25" class="w-btn active" type="button">
+          <span class="wk">1</span><span class="wn">25 MM</span><span class="ammo-count">540</span>
+        </button>
+        <button id="slot-cannon40" class="w-btn" type="button">
+          <span class="wk">2</span><span class="wn">40 MM</span><span class="ammo-count">12/96</span>
+        </button>
+        <button id="slot-cannon105" class="w-btn" type="button">
+          <span class="wk">3</span><span class="wn">105 MM</span><span class="ammo-count">24</span>
+        </button>
       </div>
-    </div>
 
-    <!-- Arsenal bas-centre -->
-    <div class="hud-weapons">
-      <button id="slot-cannon25" class="weapon-slot active" type="button">
-        <span class="wk">1</span>
-        <span class="wn">25 MM</span>
-        <span class="ammo-count">420</span>
-        <span class="ammo-status"></span>
-      </button>
-      <button id="slot-cannon40" class="weapon-slot" type="button">
-        <span class="wk">2</span>
-        <span class="wn">40 MM</span>
-        <span class="ammo-count">12/90</span>
-        <span class="ammo-status"></span>
-      </button>
-      <button id="slot-cannon105" class="weapon-slot" type="button">
-        <span class="wk">3</span>
-        <span class="wn">105 MM</span>
-        <span class="ammo-count">20</span>
-        <span class="ammo-status"></span>
-      </button>
+      <div class="sensor-actions">
+        <button id="btn-flares" class="s-btn" type="button"><span id="flares-text">[F] LEURRES 4</span></button>
+        <button id="btn-drop" class="s-btn" type="button"><span id="drop-text">[G] SECT. 2</span></button>
+        <button id="btn-map" class="s-btn" type="button">[M] CARTE</button>
+        <button id="btn-rtb" class="s-btn amber" type="button">[B] BASE</button>
+        <button id="btn-mute" class="s-btn" type="button">[N] SON</button>
+      </div>
     </div>
 
     <!-- Mini-carte interactive bas-droite -->
-    <div class="minimap-wrap">
+    <div id="minimap-wrap" class="minimap-wrap">
       <canvas id="minimap-canvas"></canvas>
-      <div class="minimap-caption">CLIC : DÉPLACER L’ORBITE</div>
+      <div class="minimap-cap">CLIC : ORBITE · M : AGRANDIR</div>
     </div>
   </div>
 
-  <!-- Écran Titre / Briefing -->
-  <div id="screen-title" class="modal-backdrop">
-    <div class="modal-card wide">
-      <div class="badge">OPÉRATION SAINT-VAL · APPUI AÉRIEN AC-130</div>
-      <h1>AC-130 : Veille sur Saint-Val</h1>
-      <p class="lead">
-        Vous êtes le tireur de flanc d’un AC-130 en orbite au-dessus de Saint-Val.
-        Protégez les civils qui fuient vers la zone sûre, soutenez la garde loyaliste
-        et brisez les cinq vagues : zombies, mutants et colonne rebelle.
-      </p>
+  <!-- Écran Titre austère (laisse voir la ville en direct en fond FLIR WHOT !) -->
+  <div id="screen-title" class="modal-backdrop title-mode">
+    <div class="title-panel">
+      <div class="tag">FLUX CAPTEUR EO/IR · OPÉRATION SAINT-VAL</div>
+      <h1>AC-130</h1>
+      <p class="subtitle">Veille sur Saint-Val — cinq vagues, rivière &amp; ponts, 135+ bâtiments destructibles, menace sol-air.</p>
 
-      <div class="brief-grid">
-        <div class="brief-panel">
-          <h3>Contrôles (Bureau)</h3>
-          <ul class="ctrl-list">
-            <li><kbd>Souris</kbd> Viser · <kbd>Clic gauche</kbd> Tirer</li>
-            <li><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Changer de canon (<kbd>Maj+Molette</kbd>)</li>
-            <li><kbd>Molette</kbd> Zoom optique · <kbd>V</kbd> TV / WHOT / BHOT</li>
-            <li><kbd>Flèches</kbd> ou clic mini-carte : déplacer l’orbite</li>
-            <li><kbd>Q</kbd>/<kbd>E</kbd> Serrer / élargir l’orbite</li>
-            <li><kbd>Z</kbd>/<kbd>S</kbd> (ou <kbd>W</kbd>/<kbd>S</kbd>) Monter / descendre</li>
-            <li><kbd>G</kbd> Larguer des commandos · <kbd>B</kbd> Retour base · <kbd>Échap</kbd> Pause</li>
-          </ul>
-        </div>
-        <div class="brief-panel">
-          <h3>Balistique &amp; Tension</h3>
-          <ul class="ctrl-list">
-            <li><strong>Temps de vol réel</strong> : anticipez devant les cibles mobiles.</li>
-            <li><strong>Immeubles bloquants</strong> : pas de tir à travers les murs.</li>
-            <li><strong>Munitions limitées</strong> : restez en zone pour accumuler des crédits, mais ne laissez pas la zone sûre s’effondrer.</li>
-            <li><strong>Tir ami pénalisé</strong> : repérez les balises IR alliées.</li>
-          </ul>
-        </div>
+      <div class="optics-pick">
+        <span class="s-dim">CAPTEUR :</span>
+        <button data-optic="WHOT" class="opt-btn active" type="button">IR BLANC (WHOT)</button>
+        <button data-optic="BHOT" class="opt-btn" type="button">IR NOIR (BHOT)</button>
+        <button data-optic="TV" class="opt-btn" type="button">TV COULEUR</button>
       </div>
 
-      <div class="modal-actions">
-        <button id="btn-start" class="primary-btn" type="button">DÉCOLLER EN MISSION</button>
+      <div class="ctrl-compact">
+        <span><kbd>Souris</kbd> Viser · <kbd>Clic</kbd> Tirer · <kbd>Molette</kbd> Zoom · <kbd>Clic droit</kbd> Paliers</span>
+        <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> Canons · <kbd>V</kbd> Capteur · <kbd>C</kbd> Orbiter ici · <kbd>F</kbd> Leurres · <kbd>G</kbd> Larguer</span>
+        <span><kbd>Flèches</kbd> / <kbd>Carte</kbd> Orbite · <kbd>Q</kbd>/<kbd>E</kbd> Rayon · <kbd>Z</kbd>/<kbd>S</kbd> Alt. · <kbd>B</kbd> Base</span>
       </div>
+
+      <button id="btn-start" class="primary-btn" type="button">ENGAGER LA STATION</button>
     </div>
   </div>
 
-  <!-- Écran Base Aérienne (RTB) -->
+  <!-- Base Aérienne (RTB) -->
   <div id="screen-base" class="modal-backdrop hidden">
     <div class="modal-card wide">
-      <div class="badge">BASE AÉRIENNE — RAVITAILLEMENT &amp; AMÉLIORATIONS</div>
-      <div class="base-header">
+      <div class="tag">BASE AÉRIENNE · RAVITAILLEMENT &amp; MODIFICATIONS</div>
+      <div class="base-head">
         <div>
           <h2 id="base-title">Sortie terminée</h2>
           <p id="base-report" class="muted"></p>
         </div>
-        <div class="credits-pill">
-          <span class="label">CRÉDITS DISPONIBLES</span>
-          <span id="base-credits" class="big-cr">0 CR</span>
+        <div class="cash-box">
+          <span>TRÉSORERIE</span>
+          <strong id="base-cash">0 €</strong>
         </div>
       </div>
 
       <div class="base-grid">
-        <div class="base-col">
+        <div>
           <div class="col-head">
             <h3>Ravitaillement</h3>
-            <button id="btn-quick-resupply" class="hud-btn" type="button">Ravitaillement rapide</button>
+            <button id="btn-quick-resupply" class="s-btn" type="button">Plein rapide</button>
           </div>
           <div id="ammo-packs-list" class="shop-list"></div>
         </div>
-        <div class="base-col">
-          <h3>Améliorations appareil</h3>
+        <div>
+          <h3>Améliorations</h3>
           <div id="upgrades-list" class="shop-list"></div>
         </div>
       </div>
 
-      <div class="next-wave-box">
+      <div class="next-box">
         <strong id="base-next-wave-title"></strong>
         <p id="base-next-wave-brief" class="muted"></p>
       </div>
 
       <div class="modal-actions">
-        <button id="btn-relaunch" class="primary-btn" type="button">REDÉCOLLER VERS LA ZONE</button>
+        <button id="btn-relaunch" class="primary-btn" type="button">REDÉCOLLER</button>
       </div>
     </div>
   </div>
 
-  <!-- Menu Pause -->
+  <!-- Pause -->
   <div id="screen-pause" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div class="badge">TRANSMISSION INTERROMPUE</div>
+      <div class="tag">ORBITE EN ATTENTE</div>
       <h2>Pause</h2>
-      <p class="muted">L’AC-130 maintient son orbite en attente d’ordres.</p>
+      <p class="muted">Cliquez « Reprendre » pour verrouiller à nouveau le capteur.</p>
       <div class="modal-actions vertical">
         <button id="btn-resume" class="primary-btn" type="button">REPRENDRE</button>
-        <button id="btn-pause-rtb" class="hud-btn" type="button">RENTRER À LA BASE (RTB)</button>
-        <button id="btn-restart" class="hud-btn danger" type="button">RECOMMENCER LA MISSION</button>
+        <button id="btn-pause-rtb" class="s-btn amber" type="button">RENTRER À LA BASE [B]</button>
+        <button id="btn-restart" class="s-btn danger" type="button">RECOMMENCER</button>
       </div>
     </div>
   </div>
 
-  <!-- Écran Fin de partie -->
+  <!-- Fin -->
   <div id="screen-end" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div id="end-badge" class="badge">FIN DE MISSION</div>
+      <div id="end-badge" class="tag">FIN DE MISSION</div>
       <h2 id="end-title">Victoire</h2>
-      <p id="end-reason" class="lead"></p>
+      <p id="end-reason" class="muted"></p>
       <div id="end-stats" class="stats-grid"></div>
       <div class="modal-actions">
-        <button id="btn-play-again" class="primary-btn" type="button">REJOUER</button>
+        <button id="btn-play-again" class="primary-btn" type="button">NOUVELLE SORTIE</button>
       </div>
     </div>
   </div>
